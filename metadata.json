@@ -1,0 +1,6 @@
+{
+  "name": "Print.club",
+  "description": "Free browser-based dark lecture slide PDF inverter and pan-India spiral booklet print storefront for students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

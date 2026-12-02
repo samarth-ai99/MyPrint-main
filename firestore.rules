@@ -1,0 +1,289 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'samarth.special90@gmail.com';
+    }
+
+    function isGuestCheckoutActor(uidVal) {
+      return !isSignedIn()
+        && uidVal is string
+        && uidVal.size() >= 14
+        && uidVal.size() <= 72
+        && uidVal.matches('^guest_[a-zA-Z0-9_-]{8,64}$');
+    }
+
+    function isCheckoutActor(uidVal) {
+      return (isVerifiedUser() && uidVal == request.auth.uid)
+        || isGuestCheckoutActor(uidVal);
+    }
+
+    function isValidStatus(s) {
+      return s is string && s in [
+        'Order Placed',
+        'Sent to Press',
+        'Spiral Bound & Boxed',
+        'Shipped',
+        'Delivered'
+      ];
+    }
+
+    function isValidAdminStatus(s) {
+      return s is string && s in ['Pending', 'Printed', 'Shipped', 'Delivered'];
+    }
+
+    function hasExactOrderKeys(data) {
+      let allowed = [
+        'orderId', 'userId', 'userEmail', 'customerName', 'phone', 'phoneHash',
+        'addressLine', 'city', 'state', 'pincode', 'status', 'adminStatus',
+        'trackingId', 'totalPages', 'volumes', 'volumeBreakdown', 'printMode',
+        'gsmLabel', 'bindingType', 'bindingSpec', 'boxIncluded', 'promoCode',
+        'discountAmount', 'printingCost', 'bindingCost', 'boxFee', 'setupFee',
+        'deliveryFee', 'finalPayable', 'effectivePerPage', 'paymentId',
+        'razorpayOrderId', 'paymentStatus', 'pdfFileName', 'pdfDownloadUrl',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(allowed) && data.keys().hasOnly(allowed);
+    }
+
+    function isValidOrderCustomer(data) {
+      return data.orderId is string && data.orderId.size() >= 3 && data.orderId.size() <= 64 && data.orderId.matches('^[a-zA-Z0-9_-]+$')
+        && data.userId is string && data.userId.size() >= 3 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_-]+$')
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 150
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.phone is string && data.phone.size() == 10 && data.phone.matches('^[6-9][0-9]{9}$')
+        && data.phoneHash is string && data.phoneHash.size() == 64 && data.phoneHash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidOrderAddressAndStatus(data) {
+      return data.addressLine is string && data.addressLine.size() >= 5 && data.addressLine.size() <= 300
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.state is string && data.state.size() >= 2 && data.state.size() <= 80
+        && data.pincode is string && data.pincode.size() == 6 && data.pincode.matches('^[1-9][0-9]{5}$')
+        && isValidStatus(data.status)
+        && isValidAdminStatus(data.adminStatus)
+        && data.trackingId is string && data.trackingId.size() <= 80;
+    }
+
+    function isValidOrderSpecs(data) {
+      return data.totalPages is number && data.totalPages >= 5 && data.totalPages <= 5000
+        && data.volumes is number && data.volumes >= 1 && data.volumes <= 20
+        && data.volumeBreakdown is list && data.volumeBreakdown.size() >= 1 && data.volumeBreakdown.size() <= 20 && data.volumeBreakdown[0] is number
+        && data.printMode is string && data.printMode in ['duplex_light', 'duplex_medium']
+        && data.gsmLabel is string && data.gsmLabel.size() >= 2 && data.gsmLabel.size() <= 40
+        && data.bindingType is string && data.bindingType in ['spiral', 'staple', 'loose']
+        && data.bindingSpec is string && data.bindingSpec.size() >= 2 && data.bindingSpec.size() <= 100
+        && data.boxIncluded is bool;
+    }
+
+    function isValidOrderMoney(data) {
+      return data.promoCode is string && data.promoCode in ['NONE', 'FIRST10', 'BULK15']
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 50000
+        && data.printingCost is number && data.printingCost >= 0 && data.printingCost <= 100000
+        && data.bindingCost is number && data.bindingCost >= 0 && data.bindingCost <= 20000
+        && data.boxFee is number && data.boxFee >= 0 && data.boxFee <= 500
+        && data.setupFee is number && data.setupFee >= 0 && data.setupFee <= 500
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 1000
+        && data.finalPayable is number && data.finalPayable >= 1 && data.finalPayable <= 150000
+        && data.effectivePerPage is number && data.effectivePerPage >= 0 && data.effectivePerPage <= 1000;
+    }
+
+    function isValidOrderFilesAndMeta(data) {
+      return data.paymentId is string && data.paymentId.size() >= 3 && data.paymentId.size() <= 100
+        && data.razorpayOrderId is string && data.razorpayOrderId.size() >= 3 && data.razorpayOrderId.size() <= 100
+        && data.paymentStatus is string && data.paymentStatus in ['paid', 'sandbox_paid']
+        && data.pdfFileName is string && data.pdfFileName.size() >= 1 && data.pdfFileName.size() <= 160
+        && data.pdfDownloadUrl is string && data.pdfDownloadUrl.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Pillar 2: Validation Blueprints (Anti-Update-Gap)
+    function isValidOrder(data) {
+      return hasExactOrderKeys(data)
+        && isValidOrderCustomer(data)
+        && isValidOrderAddressAndStatus(data)
+        && isValidOrderSpecs(data)
+        && isValidOrderMoney(data)
+        && isValidOrderFilesAndMeta(data);
+    }
+
+    function isValidUsedPhone(data) {
+      return data.keys().hasAll(['phoneHash', 'firstOrderId', 'usedByUid', 'createdAt'])
+        && data.keys().hasOnly(['phoneHash', 'firstOrderId', 'usedByUid', 'createdAt'])
+        && data.phoneHash is string && data.phoneHash.size() == 64 && data.phoneHash.matches('^[a-f0-9]{64}$')
+        && data.firstOrderId is string && data.firstOrderId.size() >= 3 && data.firstOrderId.size() <= 64 && data.firstOrderId.matches('^[a-zA-Z0-9_-]+$')
+        && data.usedByUid is string && data.usedByUid.size() >= 3 && data.usedByUid.size() <= 128 && data.usedByUid.matches('^[a-zA-Z0-9_-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function hasExactTrackingKeys(data) {
+      let allowed = [
+        'orderId', 'userId', 'status', 'adminStatus', 'trackingId',
+        'totalPages', 'volumes', 'gsmLabel', 'bindingSpec', 'city',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(allowed) && data.keys().hasOnly(allowed);
+    }
+
+    function isValidPublicTracking(data) {
+      return hasExactTrackingKeys(data)
+        && data.orderId is string && data.orderId.size() >= 3 && data.orderId.size() <= 64 && data.orderId.matches('^[a-zA-Z0-9_-]+$')
+        && data.userId is string && data.userId.size() >= 3 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_-]+$')
+        && isValidStatus(data.status)
+        && isValidAdminStatus(data.adminStatus)
+        && data.trackingId is string && data.trackingId.size() <= 80
+        && data.totalPages is number && data.totalPages >= 5 && data.totalPages <= 5000
+        && data.volumes is number && data.volumes >= 1 && data.volumes <= 20
+        && data.gsmLabel is string && data.gsmLabel.size() >= 2 && data.gsmLabel.size() <= 40
+        && data.bindingSpec is string && data.bindingSpec.size() >= 2 && data.bindingSpec.size() <= 100
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasExactUserProfileKeys(data) {
+      let allowed = [
+        'uid', 'displayName', 'phone', 'addressLine', 'city', 'state',
+        'pincode', 'avatarEmoji', 'photoDataUrl', 'updatedAt'
+      ];
+      return data.keys().hasAll(allowed) && data.keys().hasOnly(allowed);
+    }
+
+    function isValidUserProfile(data) {
+      return hasExactUserProfileKeys(data)
+        && data.uid is string && data.uid.size() >= 3 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_-]+$')
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.phone is string && (data.phone == '' || (data.phone.size() == 10 && data.phone.matches('^[6-9][0-9]{9}$')))
+        && data.addressLine is string && data.addressLine.size() <= 300
+        && data.city is string && data.city.size() <= 80
+        && data.state is string && data.state.size() <= 80
+        && data.pincode is string && (data.pincode == '' || (data.pincode.size() == 6 && data.pincode.matches('^[1-9][0-9]{5}$')))
+        && data.avatarEmoji is string && data.avatarEmoji in ['😎', '🧠', '🚀', '📚', '🔥', '🐼']
+        && data.photoDataUrl is string && data.photoDataUrl.size() <= 120000
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 1: /orders/{orderId} (PII protected: reads strictly owner or verified admin; creates support verified users + guest checkout)
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        isAdmin() || existing().userId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || resource.data.userId == request.auth.uid
+      );
+      allow create: if isValidId(orderId)
+        && isValidOrder(incoming())
+        && isCheckoutActor(incoming().userId)
+        && incoming().orderId == orderId
+        && incoming().status == 'Order Placed'
+        && incoming().adminStatus == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && isAdmin()
+        && incoming().orderId == existing().orderId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminStatus', 'trackingId', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Collection 2: /usedPhones/{phoneHash} (FIRST10 anti-abuse SHA-256 hash registry; zero raw PII)
+    match /usedPhones/{phoneHash} {
+      allow get: if isValidId(phoneHash) && phoneHash.size() == 64 && phoneHash.matches('^[a-f0-9]{64}$');
+      allow list: if isAdmin();
+      allow create: if isValidId(phoneHash)
+        && isValidUsedPhone(incoming())
+        && isCheckoutActor(incoming().usedByUid)
+        && incoming().phoneHash == phoneHash
+        && incoming().createdAt == request.time
+        && !exists(/databases/$(database)/documents/usedPhones/$(phoneHash));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Collection 3: /publicTracking/{orderId} (PII-free lookup by exact Order ID)
+    match /publicTracking/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidPublicTracking(incoming())
+        && isCheckoutActor(incoming().userId)
+        && incoming().orderId == orderId
+        && incoming().status == 'Order Placed'
+        && incoming().adminStatus == 'Pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(orderId));
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidPublicTracking(incoming())
+        && isAdmin()
+        && incoming().orderId == existing().orderId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminStatus', 'trackingId', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Collection 4: /users/{userId} (Private optional user profile with avatar + saved shipping details)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId || isAdmin()
+      );
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && request.auth.uid == userId
+        && incoming().uid == userId
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && (request.auth.uid == userId || isAdmin())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'phone', 'addressLine', 'city', 'state',
+          'pincode', 'avatarEmoji', 'photoDataUrl', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}
