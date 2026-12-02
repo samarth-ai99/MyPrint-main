@@ -94,7 +94,7 @@ export function handleFirestoreError(
 
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(db, 'publicTracking', 'connection_health_check'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -251,7 +251,8 @@ export async function uploadPrintReadyPdf(
 }
 
 export async function saveVerifiedOrderToFirestore(
-  order: Omit<PrintClubOrder, 'createdAt' | 'updatedAt'>
+  order: Omit<PrintClubOrder, 'createdAt' | 'updatedAt'>,
+  options?: { skipUsedPhoneWrite?: boolean }
 ): Promise<void> {
   const batch = writeBatch(db);
   const orderRef = doc(db, 'orders', order.orderId);
@@ -282,21 +283,23 @@ export async function saveVerifiedOrderToFirestore(
   });
 
   // Record hashed phone for FIRST10 deduplication if not already present
-  let phoneAlreadyExists = false;
-  try {
-    const existingPhone = await getDoc(usedPhoneRef);
-    phoneAlreadyExists = existingPhone.exists();
-  } catch {
-    phoneAlreadyExists = false;
-  }
+  if (!options?.skipUsedPhoneWrite) {
+    let phoneAlreadyExists = false;
+    try {
+      const existingPhone = await getDoc(usedPhoneRef);
+      phoneAlreadyExists = existingPhone.exists();
+    } catch {
+      phoneAlreadyExists = false;
+    }
 
-  if (!phoneAlreadyExists) {
-    batch.set(usedPhoneRef, {
-      phoneHash: order.phoneHash,
-      firstOrderId: order.orderId,
-      usedByUid: order.userId,
-      createdAt: nowTs,
-    });
+    if (!phoneAlreadyExists) {
+      batch.set(usedPhoneRef, {
+        phoneHash: order.phoneHash,
+        firstOrderId: order.orderId,
+        usedByUid: order.userId,
+        createdAt: nowTs,
+      });
+    }
   }
 
   try {

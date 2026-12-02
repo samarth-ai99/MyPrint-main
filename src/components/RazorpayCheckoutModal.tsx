@@ -9,7 +9,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { PrintClubQuote } from '../utils/pricing';
+import type { CartQuoteResult, PrintClubQuote } from '../utils/pricing';
 import type { DeliveryFormState } from './PrintPacksAndBuilder';
 
 export interface RazorpayInitPayload {
@@ -20,6 +20,7 @@ export interface RazorpayInitPayload {
   amountPaise: number;
   currency: string;
   quote: PrintClubQuote;
+  cartQuote?: CartQuoteResult;
 }
 
 interface RazorpayCheckoutModalProps {
@@ -108,7 +109,7 @@ export const RazorpayCheckoutModal: React.FC<RazorpayCheckoutModalProps> = ({
             key: initData.keyId,
             amount: initData.amountPaise,
             currency: initData.currency || 'INR',
-            name: 'myprint.lol 😂',
+            name: 'myprint.lol',
             description: `${initData.quote.totalPages}p Spiral Booklet Order`,
             order_id: initData.razorpayOrderId,
             prefill: {
@@ -214,7 +215,7 @@ export const RazorpayCheckoutModal: React.FC<RazorpayCheckoutModalProps> = ({
         <div className="bg-[#111827] text-white px-5 py-4 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-display font-extrabold text-lg">myprint.lol 😂</span>
+              <span className="font-display font-extrabold text-lg">myprint.lol</span>
               <span className="px-2 py-0.5 rounded bg-[#BEF264] text-[#111827] font-mono-num text-[10px] font-extrabold">
                 RAZORPAY {initData.mode === 'live' ? 'LIVE' : 'TEST CHECKOUT'}
               </span>

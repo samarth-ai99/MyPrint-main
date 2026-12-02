@@ -268,12 +268,14 @@ export const QuickPageCounter: React.FC<QuickPageCounterProps> = ({
                       ₹{estimate.finalPayable.toFixed(2)}
                     </span>
                   </div>
-                  <div className="flex justify-between text-[#4B5563] dark:text-[#94A3B8]">
-                    <span>All-In Rate vs ₹3.00 Xerox:</span>
-                    <span className="font-bold text-[#2563EB] dark:text-[#60A5FA]">
-                      ₹{estimate.effectivePerPage.toFixed(2)} / pg
-                    </span>
-                  </div>
+                  {estimate.effectivePerPage > 0 && estimate.effectivePerPage < 2.5 && (
+                    <div className="flex justify-between text-[#4B5563] dark:text-[#94A3B8]">
+                      <span>All-In Rate vs ₹3.00 Xerox:</span>
+                      <span className="font-bold text-[#2563EB] dark:text-[#60A5FA]">
+                        ₹{estimate.effectivePerPage.toFixed(2)} / pg
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="mt-2.5 text-sm text-[#4B5563] dark:text-[#94A3B8]">
@@ -287,7 +289,7 @@ export const QuickPageCounter: React.FC<QuickPageCounterProps> = ({
                 type="button"
                 disabled={items.length === 0 || totalPages < 5}
                 onClick={(e) => {
-                  triggerEmojiBurst(e, ['🚀', '📚', '📦', '🔥', '😂']);
+                  triggerEmojiBurst(e, ['🚀', '📚', '📦', '🔥', '⚡']);
                   onFastTrackToPrint(items);
                 }}
                 className="mt-4 w-full tactile-btn py-3 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"

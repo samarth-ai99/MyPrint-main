@@ -184,7 +184,7 @@ export const OrderTrackerView: React.FC<OrderTrackerViewProps> = ({
             className="inline-flex items-center gap-1.5 text-sm font-bold text-[#2563EB] dark:text-[#BEF264] hover:underline mb-2 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to myprint.lol 😂 Storefront
+            Back to myprint.lol Storefront
           </button>
           <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-[#111827] dark:text-[#F8FAFC]">
             Live Order Tracker
@@ -216,7 +216,7 @@ export const OrderTrackerView: React.FC<OrderTrackerViewProps> = ({
         className="bg-white dark:bg-[#131A2A] rounded-2xl p-5 tactile-card flex flex-col sm:flex-row gap-3"
       >
         <label htmlFor="track-order-input" className="sr-only">
-          Enter myprint.lol 😂 Order ID
+          Enter myprint.lol Order ID
         </label>
         <div className="relative flex-1">
           <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6B7280]" />

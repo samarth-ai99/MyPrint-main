@@ -1,18 +1,16 @@
 import React, { useState } from 'react';
-import { Moon, Sun, Menu, X, LogOut, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { Menu, X, LogOut, User as UserIcon, ShoppingCart } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { UserProfileData } from '../types/order';
 
-export type ActiveRoute = 'home' | 'track' | 'admin';
+export type ActiveRoute = 'home' | 'cart' | 'track' | 'admin';
 
 interface NavbarProps {
   activeRoute: ActiveRoute;
   onNavigate: (route: ActiveRoute, sectionId?: string) => void;
-  darkMode: boolean;
-  onToggleDarkMode: () => void;
+  cartCount: number;
   user: User | null;
   userProfile: UserProfileData | null;
-  isAdmin: boolean;
   onLoginClick: () => void;
   onOpenProfileClick: () => void;
   onLogoutClick: () => void;
@@ -64,11 +62,9 @@ function SpiralCoilMark() {
 export const Navbar: React.FC<NavbarProps> = ({
   activeRoute,
   onNavigate,
-  darkMode,
-  onToggleDarkMode,
+  cartCount,
   user,
   userProfile,
-  isAdmin,
   onLoginClick,
   onOpenProfileClick,
   onLogoutClick,
@@ -95,7 +91,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <SpiralCoilMark />
             <span className="font-display text-xl font-extrabold tracking-tight text-[#111827] dark:text-[#F8FAFC] whitespace-nowrap">
-              myprint.lol 😂
+              myprint.lol
             </span>
           </button>
           <span className="hidden xl:inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#BEF264] text-[#111827] border border-[#111827] text-xs font-bold font-mono-num whitespace-nowrap shrink-0">
@@ -140,32 +136,33 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             Track Order
           </button>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => handleLink('admin')}
-              className={`inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeRoute === 'admin'
-                  ? 'text-[#2563EB] dark:text-[#BEF264] underline underline-offset-4 decoration-2'
-                  : 'hover:text-[#2563EB] dark:hover:text-[#BEF264]'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-              Admin
-            </button>
-          )}
         </nav>
 
-        {/* Right: Dark Mode Toggle + Optional Login OR My Profile + Logout */}
+        {/* Right: Cart Button + Optional Login OR My Profile + Logout */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onToggleDarkMode}
-            aria-label={darkMode ? 'Switch to Light Mode' : 'Switch to 1 AM Study Dark Mode'}
-            title={darkMode ? 'Light Mode' : '1 AM Study Mode'}
-            className="tactile-btn h-10 w-10 inline-flex items-center justify-center rounded-lg bg-white dark:bg-[#131A2A] text-[#111827] dark:text-[#BEF264] cursor-pointer"
+            data-testid="navbar-cart-btn"
+            onClick={() => handleLink('cart')}
+            aria-label={`Open Print Cart (${cartCount} items)`}
+            className={`tactile-btn h-10 px-3 sm:px-3.5 rounded-lg font-display font-extrabold text-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeRoute === 'cart' || cartCount > 0
+                ? 'bg-[#BEF264] text-[#111827]'
+                : 'bg-white dark:bg-[#131A2A] text-[#111827] dark:text-[#F8FAFC]'
+            }`}
           >
-            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            <ShoppingCart className="w-4 h-4 shrink-0" />
+            <span>Cart</span>
+            <span
+              data-testid="navbar-cart-count"
+              className={`px-1.5 py-0.5 rounded font-mono-num text-xs font-extrabold leading-none ${
+                activeRoute === 'cart' || cartCount > 0
+                  ? 'bg-[#111827] text-[#BEF264]'
+                  : 'bg-[#2563EB] text-white'
+              }`}
+            >
+              {cartCount}
+            </span>
           </button>
 
           {user ? (
@@ -192,7 +189,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={onLogoutClick}
-                className="h-10 px-3 inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[#111827] dark:border-[#334155] bg-[#FAF9F6] dark:bg-[#0B0F19] text-[#111827] dark:text-[#CBD5E1] text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-10 px-3 inline-flex items-center gap-1.5 rounded-lg border-[1.5px] border-[#111827] dark:border-[#334155] bg-[#FAF9F6] dark:bg-[#0B0F19] text-[#111827] dark:text-[#CBD5E1] text-xs font-bold hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Logout</span>
@@ -252,17 +249,17 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => handleLink('cart')}
+            className="block w-full text-left py-2.5 px-3 rounded-lg font-semibold text-base text-[#111827] dark:text-[#BEF264] hover:bg-white dark:hover:bg-[#131A2A]"
+          >
+            Cart ({cartCount})
+          </button>
+          <button
+            type="button"
             onClick={() => handleLink('track')}
             className="block w-full text-left py-2.5 px-3 rounded-lg font-semibold text-base text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#131A2A]"
           >
             Track Order
-          </button>
-          <button
-            type="button"
-            onClick={() => handleLink('admin')}
-            className="block w-full text-left py-2.5 px-3 rounded-lg font-semibold text-base text-[#111827] dark:text-[#F8FAFC] hover:bg-white dark:hover:bg-[#131A2A]"
-          >
-            Operator / Admin Panel
           </button>
           <div className="pt-2 border-t border-[#111827]/15 dark:border-[#2A344B]">
             {user ? (

@@ -59,7 +59,7 @@ export const XeroxVsMyPrintCard: React.FC<XeroxVsMyPrintCardProps> = ({
                 </li>
                 <li className="flex items-start gap-2">
                   <X className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                  <span>Wait in queue &amp; email PDFs over WhatsApp</span>
+                  <span>Wait in queue &amp; send PDFs over WhatsApp</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <X className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
@@ -68,24 +68,34 @@ export const XeroxVsMyPrintCard: React.FC<XeroxVsMyPrintCardProps> = ({
               </ul>
             </div>
 
-            <div className="pt-3 border-t border-red-900/15 dark:border-red-500/20">
-              <div className="text-[11px] font-mono-num font-bold text-red-700 dark:text-red-300 uppercase">
+            {/* Ultra-Visible ₹490+ with bold diagonal cut slash & side-by-side price cut callout */}
+            <div className="pt-3.5 border-t-[1.5px] border-red-900/20 dark:border-red-500/25">
+              <div className="text-[11px] font-mono-num font-extrabold text-red-800 dark:text-red-300 uppercase tracking-wide mb-1.5">
                 Typical 150p Bill
               </div>
-              <div className="font-mono-num text-2xl font-extrabold text-red-700 dark:text-red-400 line-through decoration-2">
-                ₹490+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="relative inline-flex items-center px-2.5 py-1 rounded-lg bg-white dark:bg-[#111827] border-2 border-red-600 font-mono-num text-3xl sm:text-[32px] font-black text-[#111827] dark:text-white leading-none shadow-[2px_2px_0px_#DC2626]">
+                  ₹490+
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-x-1 top-1/2 h-[3.5px] -translate-y-1/2 -rotate-12 bg-red-600 rounded-full"
+                  />
+                </span>
+                <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-red-600 text-white font-mono-num text-xs font-extrabold tracking-wide shadow-[2px_2px_0px_#111827]">
+                  CUT −₹232+ ✂️
+                </span>
               </div>
             </div>
           </div>
 
-          {/* Right: myprint.lol 😂 */}
+          {/* Right: myprint.lol */}
           <div className="p-5 bg-[#FAF9F6] dark:bg-[#0B0F19] flex flex-col justify-between gap-4">
             <div>
               <div className="inline-flex items-center px-2 py-0.5 rounded bg-[#BEF264] text-[#111827] border border-[#111827] font-mono-num text-[11px] font-extrabold mb-2">
                 SMART WAY 🚀
               </div>
               <h2 className="font-display text-lg font-extrabold text-[#111827] dark:text-[#F8FAFC] leading-snug">
-                myprint.lol 😂
+                myprint.lol
               </h2>
               <p className="font-mono-num text-xs font-bold text-[#2563EB] dark:text-[#BEF264] mt-1">
                 From ₹1.30/pg + Spiral + Box + Delivery 🚀
@@ -107,16 +117,16 @@ export const XeroxVsMyPrintCard: React.FC<XeroxVsMyPrintCardProps> = ({
               </ul>
             </div>
 
-            <div className="pt-3 border-t border-[#111827]/15 dark:border-[#334155]">
-              <div className="text-[11px] font-mono-num font-bold text-[#2563EB] dark:text-[#BEF264] uppercase">
+            <div className="pt-3.5 border-t-[1.5px] border-[#111827]/15 dark:border-[#334155]">
+              <div className="text-[11px] font-mono-num font-extrabold text-[#2563EB] dark:text-[#BEF264] uppercase tracking-wide mb-1.5">
                 150p All-In Delivered
               </div>
-              <div className="flex items-baseline gap-2">
-                <span className="font-mono-num text-2xl font-extrabold text-[#111827] dark:text-[#F8FAFC]">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="font-mono-num text-3xl sm:text-[32px] font-black text-[#111827] dark:text-[#F8FAFC] leading-none">
                   ₹257.40
                 </span>
-                <span className="font-mono-num text-xs font-extrabold text-emerald-700 dark:text-[#BEF264]">
-                  (₹1.72/pg!)
+                <span className="px-2 py-0.5 rounded bg-[#BEF264] text-[#111827] border border-[#111827] font-mono-num text-xs font-extrabold">
+                  ₹1.72/pg ALL-IN!
                 </span>
               </div>
             </div>
@@ -128,7 +138,7 @@ export const XeroxVsMyPrintCard: React.FC<XeroxVsMyPrintCardProps> = ({
           <button
             type="button"
             onClick={(e) => {
-              triggerEmojiBurst(e, ['🚀', '📚', '🔥', '😂', '📦']);
+              triggerEmojiBurst(e, ['🚀', '📚', '🔥', '📦', '⚡']);
               onOrderNow();
             }}
             className="w-full tactile-btn py-3.5 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-extrabold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer"

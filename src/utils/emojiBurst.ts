@@ -1,4 +1,4 @@
-const BURST_EMOJIS = ['🚀', '📚', '🔥', '😂', '📦', '⚡', '✨'] as const;
+const BURST_EMOJIS = ['🚀', '📚', '🔥', '📦', '⚡', '✨'] as const;
 
 /**
  * Lightweight, Android-safe click-triggered emoji burst.

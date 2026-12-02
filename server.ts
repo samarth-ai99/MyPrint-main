@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import {
+  calculateCartQuote,
   calculatePrintClubQuote,
   type BindingType,
+  type CartQuoteLineInput,
   type PrintMode,
   type SeparatorOption,
   type StapleCount,
@@ -32,49 +34,142 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, razorpayConfigured });
 });
 
-// Create verified Razorpay order (recomputes authoritative price on server)
+// Create verified Razorpay order (recomputes authoritative price on server for single or multi-booklet cart)
 app.post('/api/razorpay/create-order', async (req, res) => {
   try {
     const body = req.body ?? {};
-    const totalPages = Number(body.totalPages);
-    const printMode: PrintMode =
-      body.printMode === 'duplex_medium' ? 'duplex_medium' : 'duplex_light';
-    const bindingType: BindingType =
-      body.bindingType === 'staple' || body.bindingType === 'loose'
-        ? body.bindingType
-        : 'spiral';
-    const stapleCount: StapleCount =
-      body.stapleCount === 1 || body.stapleCount === 3 ? body.stapleCount : 2;
-    const separatorOption: SeparatorOption =
-      body.separatorOption === 'front' || body.separatorOption === 'front_back'
-        ? body.separatorOption
-        : 'none';
     const pincode = typeof body.pincode === 'string' ? body.pincode.trim() : '';
     const isFirstOrderEligible = Boolean(body.isFirstOrderEligible);
     const applyFirst10 = body.applyFirst10 !== false;
 
-    if (!Number.isFinite(totalPages) || totalPages < 5 || totalPages > 5000) {
-      res.status(400).json({ error: 'Total pages must be between 5 and 5000.' });
-      return;
+    const parseItem = (raw: Record<string, unknown>, idx: number): CartQuoteLineInput | null => {
+      const pages = Number(raw.totalPages);
+      if (!Number.isFinite(pages) || pages < 5 || pages > 5000) return null;
+      const pm: PrintMode = raw.printMode === 'duplex_medium' ? 'duplex_medium' : 'duplex_light';
+      const bt: BindingType =
+        raw.bindingType === 'staple' || raw.bindingType === 'loose' ? raw.bindingType : 'spiral';
+      const sc: StapleCount =
+        raw.stapleCount === 1 || raw.stapleCount === 3 ? raw.stapleCount : 2;
+      const sep: SeparatorOption =
+        raw.separatorOption === 'front' || raw.separatorOption === 'front_back'
+          ? raw.separatorOption
+          : 'none';
+      return {
+        id: typeof raw.id === 'string' ? raw.id.slice(0, 64) : `booklet-${idx + 1}`,
+        label: typeof raw.label === 'string' ? raw.label.slice(0, 120) : `Booklet ${idx + 1}`,
+        totalPages: Math.floor(pages),
+        printMode: pm,
+        bindingType: bt,
+        stapleCount: sc,
+        separatorOption: sep,
+      };
+    };
+
+    const rawItems = Array.isArray(body.items) ? body.items : null;
+    let amountPaise = 0;
+    let responseQuote: ReturnType<typeof calculatePrintClubQuote>;
+    let cartQuotePayload: ReturnType<typeof calculateCartQuote> | undefined;
+
+    if (rawItems && rawItems.length > 0) {
+      if (rawItems.length > 25) {
+        res.status(400).json({ error: 'Cart supports up to 25 booklets per checkout.' });
+        return;
+      }
+      const parsedItems: CartQuoteLineInput[] = [];
+      for (let i = 0; i < rawItems.length; i++) {
+        const parsed = parseItem((rawItems[i] ?? {}) as Record<string, unknown>, i);
+        if (!parsed) {
+          res.status(400).json({ error: 'Each booklet must have between 5 and 5000 pages.' });
+          return;
+        }
+        parsedItems.push(parsed);
+      }
+
+      const cartQuote = calculateCartQuote({
+        items: parsedItems,
+        pincode,
+        isFirstOrderEligible,
+        applyFirst10,
+      });
+
+      if (
+        cartQuote.isBelowMinimum ||
+        cartQuote.hasStapleLimitViolation ||
+        cartQuote.finalPayable <= 0 ||
+        cartQuote.totalPages > 20000
+      ) {
+        res.status(400).json({ error: 'Invalid cart configuration.' });
+        return;
+      }
+
+      cartQuotePayload = cartQuote;
+      amountPaise = Math.round(cartQuote.finalPayable * 100);
+      const baseSingle = calculatePrintClubQuote({
+        totalPages: cartQuote.totalPages,
+        printMode: parsedItems[0].printMode,
+        bindingType: parsedItems[0].bindingType,
+        pincode,
+        isFirstOrderEligible,
+        applyFirst10,
+      });
+      responseQuote = {
+        ...baseSingle,
+        totalPages: cartQuote.totalPages,
+        volumes: cartQuote.totalVolumes,
+        printingCost: cartQuote.printingCost,
+        bindingCost: cartQuote.bindingCost,
+        printAndBindSubtotal: cartQuote.printAndBindSubtotal,
+        promoCode: cartQuote.promoCode,
+        discountRate: cartQuote.discountRate,
+        discountAmount: cartQuote.discountAmount,
+        boxFee: cartQuote.boxFee,
+        setupFee: cartQuote.setupFee,
+        isRemoteZone: cartQuote.isRemoteZone,
+        remoteSurcharge: cartQuote.remoteSurcharge,
+        deliveryFee: cartQuote.deliveryFee,
+        finalPayable: cartQuote.finalPayable,
+        effectivePerPage: cartQuote.effectivePerPage,
+      };
+    } else {
+      const totalPages = Number(body.totalPages);
+      const printMode: PrintMode =
+        body.printMode === 'duplex_medium' ? 'duplex_medium' : 'duplex_light';
+      const bindingType: BindingType =
+        body.bindingType === 'staple' || body.bindingType === 'loose'
+          ? body.bindingType
+          : 'spiral';
+      const stapleCount: StapleCount =
+        body.stapleCount === 1 || body.stapleCount === 3 ? body.stapleCount : 2;
+      const separatorOption: SeparatorOption =
+        body.separatorOption === 'front' || body.separatorOption === 'front_back'
+          ? body.separatorOption
+          : 'none';
+
+      if (!Number.isFinite(totalPages) || totalPages < 5 || totalPages > 5000) {
+        res.status(400).json({ error: 'Total pages must be between 5 and 5000.' });
+        return;
+      }
+
+      const quote = calculatePrintClubQuote({
+        totalPages,
+        printMode,
+        bindingType,
+        stapleCount,
+        separatorOption,
+        pincode,
+        isFirstOrderEligible,
+        applyFirst10,
+      });
+
+      if (quote.isBelowMinimum || quote.stapleExceedsLimit || quote.finalPayable <= 0) {
+        res.status(400).json({ error: 'Invalid print order configuration.' });
+        return;
+      }
+
+      responseQuote = quote;
+      amountPaise = Math.round(quote.finalPayable * 100);
     }
 
-    const quote = calculatePrintClubQuote({
-      totalPages,
-      printMode,
-      bindingType,
-      stapleCount,
-      separatorOption,
-      pincode,
-      isFirstOrderEligible,
-      applyFirst10,
-    });
-
-    if (quote.isBelowMinimum || quote.stapleExceedsLimit || quote.finalPayable <= 0) {
-      res.status(400).json({ error: 'Invalid print order configuration.' });
-      return;
-    }
-
-    const amountPaise = Math.round(quote.finalPayable * 100);
     const receipt = `PC_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 
     const keyId = process.env.RAZORPAY_KEY_ID;
@@ -107,7 +202,8 @@ app.post('/api/razorpay/create-order', async (req, res) => {
         razorpayOrderId: rzpOrder.id,
         amountPaise: rzpOrder.amount,
         currency: rzpOrder.currency,
-        quote,
+        quote: responseQuote,
+        cartQuote: cartQuotePayload,
       });
       return;
     }
@@ -126,7 +222,8 @@ app.post('/api/razorpay/create-order', async (req, res) => {
       sandboxPaymentToken,
       amountPaise,
       currency: 'INR',
-      quote,
+      quote: responseQuote,
+      cartQuote: cartQuotePayload,
     });
   } catch (err) {
     console.error('Create order error:', err instanceof Error ? err.message : 'Unknown error');

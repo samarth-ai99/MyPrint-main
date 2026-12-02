@@ -1,4 +1,4 @@
-import type { BindingType, PrintMode, PromoCode } from '../utils/pricing';
+import type { BindingType, PrintMode, PromoCode, SeparatorOption, StapleCount } from '../utils/pricing';
 
 export type OrderStage =
   | 'Order Placed'
@@ -87,6 +87,20 @@ export interface UploadedPdfItem {
   file?: File;
   blob?: Blob;
   sizeBytes: number;
+}
+
+export interface CartBookletItem {
+  id: string;
+  label: string;
+  totalPages: number;
+  printMode: PrintMode;
+  bindingType: BindingType;
+  stapleCount: StapleCount;
+  separatorOption: SeparatorOption;
+  trimLimitPages: number | null;
+  convertedBlob: Blob | null;
+  uploadedItems: UploadedPdfItem[];
+  addedAt: number;
 }
 
 export const AVATAR_EMOJIS = ['😎', '🧠', '🚀', '📚', '🔥', '🐼'] as const;

@@ -1,14 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Info,
   Lock,
   Sparkles,
   AlertTriangle,
-  ArrowRight,
   Layers,
   FileText,
   Truck,
+  Upload,
+  FolderUp,
+  FileCheck2,
+  Trash2,
+  AlertCircle,
+  CheckCircle2,
+  ShoppingCart,
+  ArrowRight,
 } from 'lucide-react';
 import {
   REMOTE_DELIVERY_TOOLTIP,
@@ -16,12 +23,15 @@ import {
   PRINT_RATES,
   STAPLE_RATES,
   SEPARATOR_RATES,
+  XEROX_COMPARISON_MAX_PER_PAGE,
   type BindingType,
   type PrintClubQuote,
   type PrintMode,
   type SeparatorOption,
   type StapleCount,
 } from '../utils/pricing';
+import { countPdfPagesFast } from '../utils/pdfEngine';
+import type { UploadedPdfItem } from '../types/order';
 import { triggerEmojiBurst } from '../utils/emojiBurst';
 
 export interface DeliveryFormState {
@@ -44,17 +54,19 @@ interface PrintPacksAndBuilderProps {
   onChangeStapleCount: (count: StapleCount) => void;
   separatorOption: SeparatorOption;
   onChangeSeparatorOption: (sep: SeparatorOption) => void;
-  delivery: DeliveryFormState;
-  onChangeDelivery: (patch: Partial<DeliveryFormState>) => void;
   quote: PrintClubQuote;
   isFirstOrderEligible: boolean;
   firstOrderReason?: string;
   activePdfLabel: string;
   hasAttachedPdf: boolean;
+  uploadedItems: UploadedPdfItem[];
+  onUploadStep3Files: (items: UploadedPdfItem[]) => void;
+  onRemoveStep3File: (id: string) => void;
+  onClearStep3Files: () => void;
   onOpenMultiVolumeModal: () => void;
-  onProceedToPay: () => void;
-  isSubmittingPay: boolean;
-  checkoutError: string | null;
+  cartCount: number;
+  onAddToCart: () => boolean;
+  onOpenCart: () => void;
 }
 
 export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
@@ -68,19 +80,109 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
   onChangeStapleCount,
   separatorOption,
   onChangeSeparatorOption,
-  delivery,
-  onChangeDelivery,
   quote,
   isFirstOrderEligible,
   firstOrderReason,
   activePdfLabel,
   hasAttachedPdf,
+  uploadedItems,
+  onUploadStep3Files,
+  onRemoveStep3File,
+  onClearStep3Files,
   onOpenMultiVolumeModal,
-  onProceedToPay,
-  isSubmittingPay,
-  checkoutError,
+  cartCount,
+  onAddToCart,
+  onOpenCart,
 }) => {
   const [showRemoteTooltip, setShowRemoteTooltip] = useState(false);
+  const [step3Analyzing, setStep3Analyzing] = useState(false);
+  const [step3UploadError, setStep3UploadError] = useState<string | null>(null);
+  const [step3DragActive, setStep3DragActive] = useState(false);
+  const [autoRedirectBanner, setAutoRedirectBanner] = useState<string | null>(null);
+  const [addedToCartNotice, setAddedToCartNotice] = useState<string | null>(null);
+
+  const filesInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+
+  // Set non-standard folder selection attributes via DOM ref to avoid React console errors
+  useEffect(() => {
+    const el = folderInputRef.current;
+    if (el) {
+      el.setAttribute('webkitdirectory', '');
+      el.setAttribute('directory', '');
+    }
+  }, []);
+
+  const scrollToMatchedPack = (pages: number) => {
+    if (pages < 5) return;
+    const targetPackId =
+      pages <= 100
+        ? 'pack-card-starter'
+        : pages <= 200
+          ? 'pack-card-backlog'
+          : 'pack-card-mega';
+    setTimeout(() => {
+      document.getElementById(targetPackId)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 90);
+  };
+
+  const handleStep3IncomingFiles = async (fileList: FileList | File[]) => {
+    const allFiles = Array.from(fileList);
+    const pdfs = allFiles.filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+
+    if (!pdfs.length) {
+      setStep3UploadError('Please upload PDF files (.pdf) or a folder containing PDFs to print.');
+      return;
+    }
+
+    setStep3Analyzing(true);
+    setStep3UploadError(null);
+    const newlyCounted: UploadedPdfItem[] = [];
+
+    try {
+      for (const file of pdfs) {
+        const pageCount = await countPdfPagesFast(file);
+        newlyCounted.push({
+          id: `step3-${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          pageCount,
+          included: true,
+          file,
+          sizeBytes: file.size,
+        });
+      }
+
+      const combined = [...uploadedItems, ...newlyCounted];
+      const nextTotalPages = combined
+        .filter((item) => item.included)
+        .reduce((sum, item) => sum + item.pageCount, 0);
+
+      onUploadStep3Files(combined);
+
+      const matchedLabel =
+        nextTotalPages < 5
+          ? 'Need at least 5 pages to ship'
+          : nextTotalPages <= 100
+            ? 'STARTER PACK (5–100 Pages)'
+            : nextTotalPages <= 200
+              ? 'BACKLOG PACK (101–200 Pages)'
+              : 'MEGA BUNDLE (201+ Pages)';
+
+      setAutoRedirectBanner(
+        `Analyzed ${combined.length} PDF${combined.length === 1 ? '' : 's'} (${nextTotalPages} A4 pages) → Auto-matched to ${matchedLabel}!`
+      );
+      scrollToMatchedPack(nextTotalPages);
+    } catch {
+      setStep3UploadError('Could not read one of the uploaded PDFs. Check if it is password-protected.');
+    } finally {
+      setStep3Analyzing(false);
+    }
+  };
 
   const packs = [
     {
@@ -88,7 +190,7 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
       title: 'STARTER PACK',
       range: '5 – 100 Pages',
       sticker: '₹1.30/pg DUPLEX 🔥',
-      presetPages: 60,
+      autoRule: 'Auto-assigned when your files total 5–100 pages',
       specs: [
         '₹1.30/pg Double-Sided (70–75 GSM)',
         '₹21 Spiral + Clear Cover',
@@ -104,7 +206,7 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
       title: 'BACKLOG PACK',
       range: '101 – 200 Pages',
       sticker: 'SPIRAL BOUND 📚',
-      presetPages: 150,
+      autoRule: 'Auto-assigned when your files total 101–200 pages',
       specs: [
         '₹1.30/pg Double-Sided (70–75 GSM)',
         '₹31 Spiral + Clear Cover',
@@ -118,12 +220,12 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
     {
       id: 'mega' as const,
       title: 'MEGA BUNDLE',
-      range: '201 – 300 Pages',
+      range: '201 – 300+ Pages',
       sticker: 'CRUSH-PROOF BOX 📦',
-      presetPages: 250,
+      autoRule: 'Auto-assigned when your files total 201+ pages',
       specs: [
         '₹1.30/pg Double-Sided (70–75 GSM)',
-        '₹41 Spiral + Clear Cover',
+        '₹41 Spiral + Clear Cover (auto-splits >300p)',
         '₹15 Crush-Proof Box Included',
         '₹0 Setup Fee at 101+ pages (Waived!)',
         '10%–15% OFF (FIRST10 / BULK15) · ₹39 Delivery',
@@ -133,13 +235,17 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
     },
   ];
 
-  const canPay =
-    !quote.isBelowMinimum && !quote.stapleExceedsLimit && !isSubmittingPay;
+  const canAddToCart = !quote.isBelowMinimum && !quote.stapleExceedsLimit;
 
   const dynamicAllInRate =
     !quote.isBelowMinimum && quote.totalPages > 0
       ? (quote.finalPayable / quote.totalPages).toFixed(2)
       : '0.00';
+
+  const showXeroxComparison =
+    !quote.isBelowMinimum &&
+    quote.effectivePerPage > 0 &&
+    quote.effectivePerPage < XEROX_COMPARISON_MAX_PER_PAGE;
 
   const localXeroxEstimate =
     !quote.isBelowMinimum && quote.totalPages > 0
@@ -149,53 +255,204 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
 
   return (
     <section id="print-packs" className="scroll-mt-20 space-y-8">
-      {/* Section Header + Crisp Static Stickers */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono-num font-bold text-[#2563EB] dark:text-[#BEF264] mb-1.5">
+      {/* Section Header + Beside-Headline Upload Files / Folder Dropzone */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+        <div className="lg:col-span-6 space-y-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono-num font-bold text-[#2563EB] dark:text-[#BEF264]">
             <span>STEP 03</span>
             <span aria-hidden="true">·</span>
-            <span>TRANSPARENT PRINT PACKS</span>
-            <span aria-hidden="true">·</span>
-            <span>AUTO-MATCHED TO YOUR PAGE COUNT</span>
+            <span>AUTO-MATCHED PRINT PACKS</span>
           </div>
           <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#111827] dark:text-[#F8FAFC]">
-            Pick a Pack or Drop Your Page Count.
+            Upload Your Files. We Auto-Route Your Pack.
           </h2>
+          <p className="text-sm sm:text-base text-[#4B5563] dark:text-[#94A3B8]">
+            No guessing packs manually—upload your PDFs or folder and we automatically analyze your page count and route you to the exact pack with all unlocked benefits.
+          </p>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="inline-flex items-center px-3 py-1 rounded-lg bg-[#BEF264] text-[#111827] border-[1.5px] border-[#111827] shadow-[2px_2px_0px_#111827] font-mono-num text-xs font-extrabold">
+              ₹3 → ₹1.30/pg 🔥
+            </span>
+            <span className="inline-flex items-center px-3 py-1 rounded-lg bg-white dark:bg-[#131A2A] text-[#111827] dark:text-[#F8FAFC] border-[1.5px] border-[#111827] dark:border-[#475569] shadow-[2px_2px_0px_#111827] font-mono-num text-xs font-extrabold">
+              SPIRAL BOUND 📚
+            </span>
+            <span className="inline-flex items-center px-3 py-1 rounded-lg bg-white dark:bg-[#131A2A] text-[#111827] dark:text-[#F8FAFC] border-[1.5px] border-[#111827] dark:border-[#475569] shadow-[2px_2px_0px_#111827] font-mono-num text-xs font-extrabold">
+              CRUSH-PROOF BOX 📦
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-[#BEF264] text-[#111827] border-[1.5px] border-[#111827] shadow-[2px_2px_0px_#111827] font-mono-num text-xs font-extrabold">
-            ₹3 → ₹1.30/pg 🔥
-          </span>
-          <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white dark:bg-[#131A2A] text-[#111827] dark:text-[#F8FAFC] border-[1.5px] border-[#111827] dark:border-[#475569] shadow-[2px_2px_0px_#111827] font-mono-num text-xs font-extrabold">
-            SPIRAL BOUND 📚
-          </span>
-          <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white dark:bg-[#131A2A] text-[#111827] dark:text-[#F8FAFC] border-[1.5px] border-[#111827] dark:border-[#475569] shadow-[2px_2px_0px_#111827] font-mono-num text-xs font-extrabold">
-            CRUSH-PROOF BOX 📦
-          </span>
+        {/* Beside Headline: Upload Your Files / Folder Box */}
+        <div className="lg:col-span-6">
+          <div
+            data-testid="step3-upload-box"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setStep3DragActive(true);
+            }}
+            onDragLeave={() => setStep3DragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setStep3DragActive(false);
+              if (e.dataTransfer.files?.length) {
+                void handleStep3IncomingFiles(e.dataTransfer.files);
+              }
+            }}
+            className={`rounded-2xl p-5 border-2 border-dashed transition-colors ${
+              step3DragActive
+                ? 'border-[#2563EB] bg-[#2563EB]/10 dark:bg-[#2563EB]/20'
+                : 'border-[#111827] dark:border-[#475569] bg-white dark:bg-[#131A2A] shadow-[3px_3px_0px_#111827] dark:shadow-[3px_3px_0px_#020617]'
+            }`}
+          >
+            <input
+              ref={filesInputRef}
+              id="step3-file-input"
+              type="file"
+              accept="application/pdf,.pdf"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) void handleStep3IncomingFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              id="step3-folder-input"
+              type="file"
+              accept="application/pdf,.pdf"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) void handleStep3IncomingFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+
+            <div className="flex items-start gap-3.5 mb-4">
+              <div className="w-11 h-11 rounded-xl bg-[#BEF264] border-[1.5px] border-[#111827] flex items-center justify-center text-[#111827] shrink-0">
+                <FolderUp className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="font-display font-extrabold text-base text-[#111827] dark:text-[#F8FAFC]">
+                  {step3Analyzing
+                    ? 'Analyzing pages & matching your pack...'
+                    : 'Upload Your Files / Folder to Print'}
+                </p>
+                <p className="text-xs text-[#4B5563] dark:text-[#94A3B8] mt-0.5">
+                  Drop PDFs or pick a full folder. 5–100p → Starter · 101–200p → Backlog · 201+p → Mega Bundle.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                disabled={step3Analyzing}
+                onClick={() => filesInputRef.current?.click()}
+                className="flex-1 tactile-btn px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <Upload className="w-4 h-4 shrink-0" />
+                Upload Files / PDFs
+              </button>
+              <button
+                type="button"
+                disabled={step3Analyzing}
+                onClick={() => folderInputRef.current?.click()}
+                className="flex-1 tactile-btn px-4 py-2.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] text-[#111827] dark:text-[#F8FAFC] font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <FolderUp className="w-4 h-4 text-[#2563EB] dark:text-[#BEF264] shrink-0" />
+                Upload Folder
+              </button>
+            </div>
+
+            {step3UploadError && (
+              <p
+                role="alert"
+                className="mt-3 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {step3UploadError}
+              </p>
+            )}
+
+            {uploadedItems.length > 0 && (
+              <div className="mt-3.5 pt-3 border-t border-[#111827]/12 dark:border-[#334155] space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-mono-num font-bold text-[#4B5563] dark:text-[#94A3B8]">
+                  <span>
+                    ATTACHED ({uploadedItems.length} PDF{uploadedItems.length === 1 ? '' : 's'} · {totalPages}p)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearStep3Files();
+                      setAutoRedirectBanner(null);
+                    }}
+                    className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                </div>
+                <div className="max-h-28 overflow-y-auto space-y-1">
+                  {uploadedItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#FAF9F6] dark:bg-[#0B0F19] border border-[#111827]/15 dark:border-[#334155] text-xs"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0 truncate font-medium text-[#111827] dark:text-[#F8FAFC]">
+                        <FileCheck2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#BEF264] shrink-0" />
+                        <span className="truncate">{item.name}</span>
+                      </span>
+                      <span className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono-num font-bold text-[#111827] dark:text-[#BEF264]">
+                          {item.pageCount}p
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${item.name}`}
+                          onClick={() => onRemoveStep3File(item.id)}
+                          className="text-[#6B7280] hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 3-Pack Bento Grid (No slide/chapter estimates — concrete savings highlights only) */}
+      {/* Live Auto-Routed Pack Confirmation Banner */}
+      {autoRedirectBanner && (
+        <div
+          data-testid="step3-auto-redirect-banner"
+          className="p-4 rounded-xl bg-[#BEF264] text-[#111827] border-[1.5px] border-[#111827] shadow-[3px_3px_0px_#111827] flex items-center gap-2.5 font-display font-extrabold text-sm sm:text-base"
+        >
+          <CheckCircle2 className="w-5 h-5 shrink-0" />
+          <span>{autoRedirectBanner}</span>
+        </div>
+      )}
+
+      {/* 3-Pack Benefits Grid — STRICTLY NON-CLICKABLE (Auto-Routed by Uploaded Page Count) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         {packs.map((pack) => {
           const isActive =
             quote.packTier === pack.id ||
             (pack.id === 'mega' && quote.packTier === 'multi_volume');
           return (
-            <button
+            <article
               key={pack.id}
-              type="button"
+              id={`pack-card-${pack.id}`}
               data-testid={`pack-card-${pack.id}`}
-              aria-pressed={isActive}
-              onClick={() => onChangePages(pack.presetPages)}
-              className={`text-left rounded-2xl p-6 transition-transform cursor-pointer flex flex-col justify-between ${
+              data-active={isActive ? 'true' : 'false'}
+              aria-current={isActive ? 'true' : undefined}
+              className={`rounded-2xl p-6 flex flex-col justify-between select-none transition-colors ${
                 isActive
-                  ? 'bg-white dark:bg-[#131A2A] border-2 border-[#2563EB] shadow-[4px_4px_0px_#2563EB]'
-                  : pack.popular
-                    ? 'bg-white dark:bg-[#131A2A] border-2 border-[#2563EB] shadow-[3px_3px_0px_#111827] dark:shadow-[3px_3px_0px_#020617]'
-                    : 'bg-white dark:bg-[#131A2A] tactile-card'
+                  ? 'bg-white dark:bg-[#131A2A] border-2 border-[#2563EB] shadow-[4px_4px_0px_#2563EB] ring-2 ring-[#BEF264]/70'
+                  : 'bg-white/90 dark:bg-[#131A2A]/90 tactile-card opacity-90'
               }`}
             >
               <div>
@@ -204,8 +461,8 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
                     {pack.range}
                   </span>
                   {isActive ? (
-                    <span className="px-2 py-0.5 rounded bg-[#2563EB] text-white font-mono-num text-[11px] font-extrabold">
-                      SELECTED ✓
+                    <span className="px-2.5 py-0.5 rounded bg-[#2563EB] text-white font-mono-num text-[11px] font-extrabold">
+                      AUTO-MATCHED ✓
                     </span>
                   ) : pack.popular ? (
                     <span className="px-2 py-0.5 rounded bg-[#BEF264] text-[#111827] border border-[#111827] font-mono-num text-[11px] font-extrabold">
@@ -237,22 +494,21 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
                   {pack.nudge}
                 </div>
               ) : (
-                <div className="mt-5 pt-3 border-t border-[#111827]/10 dark:border-[#334155] flex items-center justify-between text-xs font-mono-num font-bold text-[#2563EB] dark:text-[#BEF264]">
-                  <span>Preview at {pack.presetPages} pages</span>
-                  <ArrowRight className="w-4 h-4" />
+                <div className="mt-5 pt-3 border-t border-[#111827]/10 dark:border-[#334155] text-xs font-mono-num font-bold text-[#4B5563] dark:text-[#94A3B8]">
+                  {pack.autoRule}
                 </div>
               )}
-            </button>
+            </article>
           );
         })}
       </div>
 
-      {/* Main 2-Column Configurator + Checkout Card (Live Booklet Preview removed) */}
+      {/* Main 2-Column Configurator + Checkout Card */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN (7 cols): Print & Binding Controls */}
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-white dark:bg-[#131A2A] rounded-2xl p-6 tactile-card space-y-6">
-            {/* Active PDF + Exact Page Count */}
+            {/* Active PDF + Detected Page Count */}
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <label
@@ -263,61 +519,56 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
                 </label>
                 <span className="inline-flex items-center gap-1.5 text-xs font-mono-num font-semibold text-[#4B5563] dark:text-[#94A3B8]">
                   <FileText className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#BEF264]" />
-                  {hasAttachedPdf ? activePdfLabel : 'Estimate mode (attach PDF above anytime)'}
+                  {hasAttachedPdf ? activePdfLabel : 'Upload PDFs above for auto-counted pages'}
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onChangePages(Math.max(0, totalPages - 10))}
-                  aria-label="Decrease page count by 10"
-                  className="tactile-btn px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-sm font-extrabold text-[#111827] dark:text-[#F8FAFC] cursor-pointer"
-                >
-                  −10
-                </button>
-                <input
-                  id="builder-page-count"
-                  type="number"
-                  min={0}
-                  max={5000}
-                  value={totalPages}
-                  onChange={(e) =>
-                    onChangePages(Math.max(0, Math.min(5000, Number(e.target.value) || 0)))
-                  }
-                  className="w-28 px-3.5 py-2.5 rounded-xl border-[1.5px] border-[#111827] dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-lg font-extrabold text-center text-[#111827] dark:text-[#F8FAFC]"
-                />
-                <button
-                  type="button"
-                  onClick={() => onChangePages(Math.min(5000, totalPages + 10))}
-                  aria-label="Increase page count by 10"
-                  className="tactile-btn px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-sm font-extrabold text-[#111827] dark:text-[#F8FAFC] cursor-pointer"
-                >
-                  +10
-                </button>
-                <span className="text-xs font-mono-num font-bold text-[#4B5563] dark:text-[#94A3B8] ml-1">
-                  = {Math.ceil(totalPages / 2)} physical A4 sheets (front &amp; back)
-                </span>
-              </div>
-
-              {/* Quick Page Test Presets */}
-              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs font-mono-num">
-                <span className="text-[#6B7280] dark:text-[#94A3B8] font-semibold">Quick test:</span>
-                {[4, 60, 101, 150, 250, 350, 450].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => onChangePages(preset)}
-                    className={`px-2.5 py-1 rounded-md border font-bold cursor-pointer transition-colors ${
-                      totalPages === preset
-                        ? 'bg-[#111827] text-[#BEF264] border-[#111827] dark:bg-[#BEF264] dark:text-[#111827]'
-                        : 'bg-[#FAF9F6] dark:bg-[#0B0F19] text-[#374151] dark:text-[#CBD5E1] border-[#111827]/20 dark:border-[#334155] hover:border-[#2563EB]'
-                    }`}
+              {hasAttachedPdf ? (
+                <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] border-[1.5px] border-[#111827]/25 dark:border-[#334155]">
+                  <span
+                    data-testid="detected-builder-pages"
+                    className="font-mono-num text-2xl font-extrabold text-[#111827] dark:text-[#BEF264]"
                   >
-                    {preset}p
+                    {totalPages} A4 Pages
+                  </span>
+                  <span className="text-xs font-mono-num font-bold text-[#4B5563] dark:text-[#94A3B8]">
+                    = {Math.ceil(totalPages / 2)} physical A4 sheets (front &amp; back) · Auto-analyzed from your files
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangePages(Math.max(0, totalPages - 10))}
+                    aria-label="Decrease page count by 10"
+                    className="tactile-btn px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-sm font-extrabold text-[#111827] dark:text-[#F8FAFC] cursor-pointer"
+                  >
+                    −10
                   </button>
-                ))}
-              </div>
+                  <input
+                    id="builder-page-count"
+                    type="number"
+                    min={0}
+                    max={5000}
+                    value={totalPages}
+                    onChange={(e) =>
+                      onChangePages(Math.max(0, Math.min(5000, Number(e.target.value) || 0)))
+                    }
+                    className="w-28 px-3.5 py-2.5 rounded-xl border-[1.5px] border-[#111827] dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-lg font-extrabold text-center text-[#111827] dark:text-[#F8FAFC]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onChangePages(Math.min(5000, totalPages + 10))}
+                    aria-label="Increase page count by 10"
+                    className="tactile-btn px-3.5 py-2.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-sm font-extrabold text-[#111827] dark:text-[#F8FAFC] cursor-pointer"
+                  >
+                    +10
+                  </button>
+                  <span className="text-xs font-mono-num font-bold text-[#4B5563] dark:text-[#94A3B8] ml-1">
+                    = {Math.ceil(totalPages / 2)} physical A4 sheets (estimate before upload)
+                  </span>
+                </div>
+              )}
 
               {quote.needsMultiVolumeSplit && (
                 <div className="mt-3 p-3 rounded-xl bg-[#2563EB]/10 dark:bg-[#2563EB]/20 border border-[#2563EB] flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -668,7 +919,7 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
               )}
             </div>
 
-            {/* FINAL PAYABLE TOTAL BOX + Prominent Dynamic All-In Rate vs ₹3.00/pg Local Xerox */}
+            {/* FINAL PAYABLE TOTAL BOX — Show Local Xerox comparison ONLY if all-in rate < ₹2.50/pg */}
             <div className="p-4 rounded-xl bg-[#111827] dark:bg-[#0B0F19] text-white border-[1.5px] border-[#111827] dark:border-[#334155] space-y-3">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="font-display text-sm font-bold text-slate-300">
@@ -682,7 +933,7 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
                 </span>
               </div>
 
-              {!quote.isBelowMinimum && (
+              {showXeroxComparison && (
                 <div
                   data-testid="xerox-comparison-badge"
                   className="rounded-lg bg-[#BEF264] text-[#111827] p-3 space-y-2 border border-[#111827]"
@@ -690,7 +941,7 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
                   <div className="grid grid-cols-2 gap-2 text-center font-mono-num">
                     <div className="rounded-md bg-[#111827] text-white px-2.5 py-2">
                       <div className="text-[10px] font-bold text-slate-300 uppercase">
-                        myprint.lol 😂 All-In
+                        myprint.lol All-In
                       </div>
                       <div
                         data-testid="dynamic-allin-rate"
@@ -717,159 +968,54 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
               )}
             </div>
 
-            {/* Shipping Details (16px Mobile-Safe Inputs) */}
-            <div className="space-y-3 pt-2 border-t border-[#111827]/12 dark:border-[#334155]">
-              <p className="font-display text-sm font-extrabold text-[#111827] dark:text-[#F8FAFC]">
-                Doorstep Delivery Details
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="ship-name"
-                    className="block text-xs font-bold text-[#374151] dark:text-[#CBD5E1] mb-1"
-                  >
-                    Full Name
-                  </label>
-                  <input
-                    id="ship-name"
-                    type="text"
-                    required
-                    maxLength={100}
-                    placeholder="e.g. Aarav Sharma"
-                    value={delivery.customerName}
-                    onChange={(e) => onChangeDelivery({ customerName: e.target.value })}
-                    className="w-full px-3 py-2.5 rounded-lg border-[1.5px] border-[#111827]/35 dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] text-base text-[#111827] dark:text-[#F8FAFC] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="ship-phone"
-                    className="block text-xs font-bold text-[#374151] dark:text-[#CBD5E1] mb-1"
-                  >
-                    10-Digit Mobile / WhatsApp
-                  </label>
-                  <input
-                    id="ship-phone"
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    placeholder="9876543210"
-                    value={delivery.phone}
-                    onChange={(e) =>
-                      onChangeDelivery({ phone: e.target.value.replace(/\D/g, '').slice(0, 10) })
-                    }
-                    className="w-full px-3 py-2.5 rounded-lg border-[1.5px] border-[#111827]/35 dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-base text-[#111827] dark:text-[#F8FAFC] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="ship-address"
-                  className="block text-xs font-bold text-[#374151] dark:text-[#CBD5E1] mb-1"
-                >
-                  Hostel / Flat / Street Address
-                </label>
-                <input
-                  id="ship-address"
-                  type="text"
-                  maxLength={300}
-                  placeholder="Room 204, Hostel 5, Campus Road"
-                  value={delivery.addressLine}
-                  onChange={(e) => onChangeDelivery({ addressLine: e.target.value })}
-                  className="w-full px-3 py-2.5 rounded-lg border-[1.5px] border-[#111827]/35 dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] text-base text-[#111827] dark:text-[#F8FAFC] focus:outline-none focus:border-[#2563EB]"
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label
-                    htmlFor="ship-city"
-                    className="block text-xs font-bold text-[#374151] dark:text-[#CBD5E1] mb-1"
-                  >
-                    City
-                  </label>
-                  <input
-                    id="ship-city"
-                    type="text"
-                    maxLength={80}
-                    placeholder="Bengaluru"
-                    value={delivery.city}
-                    onChange={(e) => onChangeDelivery({ city: e.target.value })}
-                    className="w-full px-3 py-2.5 rounded-lg border-[1.5px] border-[#111827]/35 dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] text-base text-[#111827] dark:text-[#F8FAFC] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="ship-state"
-                    className="block text-xs font-bold text-[#374151] dark:text-[#CBD5E1] mb-1"
-                  >
-                    State
-                  </label>
-                  <input
-                    id="ship-state"
-                    type="text"
-                    maxLength={80}
-                    placeholder="Karnataka"
-                    value={delivery.state}
-                    onChange={(e) => onChangeDelivery({ state: e.target.value })}
-                    className="w-full px-3 py-2.5 rounded-lg border-[1.5px] border-[#111827]/35 dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] text-base text-[#111827] dark:text-[#F8FAFC] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="ship-pincode"
-                    className="block text-xs font-bold text-[#374151] dark:text-[#CBD5E1] mb-1"
-                  >
-                    Pincode
-                  </label>
-                  <input
-                    id="ship-pincode"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    placeholder="560001"
-                    value={delivery.pincode}
-                    onChange={(e) =>
-                      onChangeDelivery({
-                        pincode: e.target.value.replace(/\D/g, '').slice(0, 6),
-                      })
-                    }
-                    className="w-full px-3 py-2.5 rounded-lg border-[1.5px] border-[#111827]/35 dark:border-[#475569] bg-[#FAF9F6] dark:bg-[#0B0F19] font-mono-num text-base text-[#111827] dark:text-[#F8FAFC] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {checkoutError && (
+            {addedToCartNotice && (
               <div
-                role="alert"
-                className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-600 text-red-700 dark:text-red-300 text-sm font-semibold"
+                data-testid="added-to-cart-notice"
+                className="p-3.5 rounded-xl bg-[#BEF264] text-[#111827] border-[1.5px] border-[#111827] text-xs sm:text-sm font-bold flex items-start gap-2"
               >
-                {checkoutError}
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{addedToCartNotice}</span>
               </div>
             )}
 
-            {/* Primary CTA: Proceed to Pay */}
-            <button
-              type="button"
-              disabled={!canPay}
-              onClick={(e) => {
-                triggerEmojiBurst(e, ['🚀', '🔥', '📚', '📦', '😂', '✨']);
-                onProceedToPay();
-              }}
-              className="w-full tactile-btn py-3.5 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-extrabold text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              {isSubmittingPay
-                ? 'Opening Razorpay Checkout...'
-                : quote.isBelowMinimum
-                  ? 'Add Min. 5 Pages to Ship'
-                  : `Proceed to Pay ₹${quote.finalPayable.toFixed(2)} →`}
-            </button>
+            {/* Primary CTA: Add Booklet to Cart (Multi-Booklet Cart Workflow) */}
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                data-testid="add-to-cart-btn"
+                disabled={!canAddToCart}
+                onClick={(e) => {
+                  triggerEmojiBurst(e, ['🚀', '🔥', '📚', '📦', '⚡', '✨']);
+                  const ok = onAddToCart();
+                  if (ok) {
+                    setAddedToCartNotice(
+                      `Added "${activePdfLabel}" (${quote.totalPages}p) to Cart! Upload another PDF to add more booklets, or open Cart to checkout.`
+                    );
+                  }
+                }}
+                className="w-full tactile-btn py-3.5 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-extrabold text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <ShoppingCart className="w-5 h-5 shrink-0" />
+                {quote.isBelowMinimum
+                  ? 'Add Min. 5 Pages to Cart'
+                  : 'Add Booklet to Cart'}
+              </button>
+
+              {cartCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="go-to-cart-btn"
+                  onClick={onOpenCart}
+                  className="w-full tactile-btn py-3 px-5 rounded-xl bg-[#BEF264] text-[#111827] font-display font-extrabold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  Open Cart &amp; Checkout ({cartCount} Booklet{cartCount === 1 ? '' : 's'})
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+            </div>
 
             <p className="text-center text-xs text-[#6B7280] dark:text-[#94A3B8]">
-              UPI · Cards · Netbanking via Razorpay. Guest checkout enabled — no login required.
+              Order 2 or 3 different PDF booklets together in your Cart — single box &amp; single delivery fee!
             </p>
           </div>
         </div>

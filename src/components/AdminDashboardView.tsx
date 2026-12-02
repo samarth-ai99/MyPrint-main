@@ -11,7 +11,6 @@ import {
 import type { User } from 'firebase/auth';
 import { collection, onSnapshot } from 'firebase/firestore';
 import {
-  ADMIN_EMAIL,
   db,
   handleFirestoreError,
   OperationType,
@@ -22,17 +21,21 @@ import {
   type AdminOrderStatus,
   type PrintClubOrder,
 } from '../types/order';
+import { ADMIN_SECRET_PASSCODE } from './SecretAdminModal';
 
 interface AdminDashboardViewProps {
   user: User | null;
   isAdmin: boolean;
+  pinUnlocked: boolean;
+  onPinUnlock: () => void;
   onLoginClick: () => void;
   onBackHome: () => void;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
-  user,
   isAdmin,
+  pinUnlocked,
+  onPinUnlock,
   onLoginClick,
   onBackHome,
 }) => {
@@ -44,9 +47,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (!pinUnlocked || !isAdmin) {
       setOrders([]);
       return;
     }
@@ -89,13 +94,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         try {
           handleFirestoreError(err, OperationType.LIST, 'orders');
         } catch {
-          setAdminError('Unable to stream orders from Firestore. Verify admin permissions and retry.');
+          setAdminError('Unable to load orders right now. Verify your authorized session and retry.');
         }
       }
     );
 
     return () => unsub();
-  }, [isAdmin]);
+  }, [pinUnlocked, isAdmin]);
 
   const handleSaveRow = async (orderId: string) => {
     const draft = drafts[orderId];
@@ -119,6 +124,71 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
+  if (!pinUnlocked) {
+    return (
+      <main className="max-w-md mx-auto px-4 sm:px-6 py-16">
+        <div className="bg-white dark:bg-[#131A2A] rounded-2xl p-8 tactile-card text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-[#BEF264] border-[1.5px] border-[#111827] flex items-center justify-center text-[#111827]">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="font-display text-2xl font-extrabold text-[#111827] dark:text-[#F8FAFC]">
+            Restricted Access
+          </h1>
+          <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
+            Enter the 4-digit access code to continue.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pinInput.trim() === ADMIN_SECRET_PASSCODE) {
+                setPinError(null);
+                onPinUnlock();
+              } else {
+                setPinError('Invalid 4-digit code.');
+                setPinInput('');
+              }
+            }}
+            className="space-y-3"
+          >
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              placeholder="• • • •"
+              value={pinInput}
+              onChange={(e) => {
+                setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                if (pinError) setPinError(null);
+              }}
+              className="w-full px-4 py-3 rounded-xl border-[1.5px] border-[#475569] bg-[#0B0F19] font-mono-num text-2xl font-extrabold tracking-[0.5em] text-center text-[#BEF264] focus:outline-none focus:border-[#2563EB]"
+            />
+            {pinError && (
+              <p role="alert" className="text-xs font-bold text-red-400">
+                {pinError}
+              </p>
+            )}
+            <div className="flex items-center justify-center gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={pinInput.length < 4}
+                className="tactile-btn px-5 py-2.5 rounded-xl bg-[#2563EB] text-white font-bold text-sm cursor-pointer disabled:opacity-45"
+              >
+                Unlock
+              </button>
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="tactile-btn px-5 py-2.5 rounded-xl bg-[#FAF9F6] dark:bg-[#0B0F19] text-[#111827] dark:text-[#F8FAFC] font-bold text-sm cursor-pointer"
+              >
+                Back to Storefront
+              </button>
+            </div>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
   if (!isAdmin) {
     return (
       <main className="max-w-xl mx-auto px-4 sm:px-6 py-16">
@@ -127,11 +197,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <Lock className="w-6 h-6" />
           </div>
           <h1 className="font-display text-2xl font-extrabold text-[#111827] dark:text-[#F8FAFC]">
-            Operator Fulfillment Dashboard
+            Admin Panel
           </h1>
           <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
-            Restricted to verified myprint.lol 😂 press operators ({ADMIN_EMAIL}).
-            {user ? ` Currently signed in as ${user.email}.` : ''}
+            Sign in with your authorized account to manage orders and print files.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
@@ -139,7 +208,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onClick={onLoginClick}
               className="tactile-btn px-5 py-2.5 rounded-xl bg-[#2563EB] text-white font-bold text-sm cursor-pointer"
             >
-              Sign In with Admin Google Account
+              Sign In to Continue
             </button>
             <button
               type="button"
@@ -169,11 +238,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-6 h-6 text-[#2563EB] dark:text-[#BEF264]" />
             <h1 className="font-display text-3xl font-extrabold text-[#111827] dark:text-[#F8FAFC]">
-              Press Operator Dashboard
+              Admin Panel
             </h1>
           </div>
           <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] mt-1">
-            Paid orders synced live from Firestore · Update status, courier tracking ID, &amp; download print-ready PDFs.
+            Paid orders synced live · Update status, courier tracking ID, &amp; download print-ready PDFs.
           </p>
         </div>
 

@@ -72,9 +72,17 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
   const [skipFluffSlides, setSkipFluffSlides] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
-  // Drag-to-reorder row state
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // Smooth Pointer-Event Reorder State (replaces native HTML5 drag so long-press NEVER opens links/menus)
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [dragTranslateY, setDragTranslateY] = useState<number>(0);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragMetaRef = useRef<{
+    pointerId: number;
+    id: string;
+    index: number;
+    anchorY: number;
+    didReorder: boolean;
+  } | null>(null);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState<ConversionProgress | null>(null);
@@ -187,8 +195,6 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
     const nextItems = [...queuedItems, ...newEntries];
     setQueuedItems(nextItems);
 
-    // Smart trigger: auto-convert immediately ONLY on 0 -> 1 single PDF upload.
-    // Whenever 2+ files are queued, wait for explicit Convert click so users can reorder first.
     if (wasEmpty && newEntries.length === 1) {
       void runConversion(nextItems, { mode, slidesPerPage, skipFluffSlides });
     }
@@ -227,6 +233,112 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
     setResult(null);
   };
 
+  // Smooth Pointer Drag Handlers (zero browser drag-link hijacking, zero long-press menus/redirects)
+  const handlePointerDragStart = (
+    e: React.PointerEvent<HTMLDivElement>,
+    item: QueuedPdfItem,
+    idx: number
+  ) => {
+    if (isProcessing || queuedItems.length < 2) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Safe fallback if pointer capture is unavailable
+    }
+
+    dragMetaRef.current = {
+      pointerId: e.pointerId,
+      id: item.id,
+      index: idx,
+      anchorY: e.clientY,
+      didReorder: false,
+    };
+    setActiveDragId(item.id);
+    setDragTranslateY(0);
+  };
+
+  const handlePointerDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const meta = dragMetaRef.current;
+    if (!meta || meta.pointerId !== e.pointerId) return;
+
+    e.preventDefault();
+    const deltaY = e.clientY - meta.anchorY;
+    setDragTranslateY(deltaY);
+
+    // Check if pointer crossed neighbor row midpoint for smooth live swapping
+    const currentIdx = meta.index;
+    const prevItem = currentIdx > 0 ? queuedItems[currentIdx - 1] : null;
+    const nextItem = currentIdx < queuedItems.length - 1 ? queuedItems[currentIdx + 1] : null;
+
+    if (deltaY < -14 && prevItem) {
+      const prevEl = rowRefs.current.get(prevItem.id);
+      if (prevEl) {
+        const prevRect = prevEl.getBoundingClientRect();
+        if (e.clientY < prevRect.top + prevRect.height * 0.65) {
+          const stepH = prevRect.height + 6;
+          meta.index = currentIdx - 1;
+          meta.anchorY -= stepH;
+          meta.didReorder = true;
+          setDragTranslateY(e.clientY - meta.anchorY);
+          setQueuedItems((prev) => {
+            const copy = [...prev];
+            const [moved] = copy.splice(currentIdx, 1);
+            copy.splice(currentIdx - 1, 0, moved);
+            return copy;
+          });
+          return;
+        }
+      }
+    }
+
+    if (deltaY > 14 && nextItem) {
+      const nextEl = rowRefs.current.get(nextItem.id);
+      if (nextEl) {
+        const nextRect = nextEl.getBoundingClientRect();
+        if (e.clientY > nextRect.top + nextRect.height * 0.35) {
+          const stepH = nextRect.height + 6;
+          meta.index = currentIdx + 1;
+          meta.anchorY += stepH;
+          meta.didReorder = true;
+          setDragTranslateY(e.clientY - meta.anchorY);
+          setQueuedItems((prev) => {
+            const copy = [...prev];
+            const [moved] = copy.splice(currentIdx, 1);
+            copy.splice(currentIdx + 1, 0, moved);
+            return copy;
+          });
+        }
+      }
+    }
+  };
+
+  const handlePointerDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const meta = dragMetaRef.current;
+    if (!meta || meta.pointerId !== e.pointerId) return;
+
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Safe ignore
+    }
+
+    // Only invalidate converted result if the user actually changed file order (plain long-press does nothing!)
+    if (meta.didReorder) {
+      setResult(null);
+    }
+
+    dragMetaRef.current = null;
+    setActiveDragId(null);
+    setDragTranslateY(0);
+  };
+
   const handleConvert = () => {
     if (!queuedItems.length || isProcessing) return;
     void runConversion(queuedItems, { mode, slidesPerPage, skipFluffSlides });
@@ -234,7 +346,7 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
 
   const handleDownloadFree = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (!result) return;
-    triggerEmojiBurst(e, ['📄', '⚡', '🔥', '📚', '😂', '✨']);
+    triggerEmojiBurst(e, ['📄', '⚡', '🔥', '📚', '✨']);
     const url = URL.createObjectURL(result.blob);
     const a = document.createElement('a');
     a.href = url;
@@ -264,7 +376,7 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
               Free 3-Up &amp; B&amp;W Print-Ready PDF Converter
             </h2>
             <p className="text-base text-[#4B5563] dark:text-[#94A3B8] mt-1">
-              Drop 1 PDF for instant conversion, or queue unlimited lecture slides &amp; study notes, drag into order, and merge into one crisp A4 PDF.
+              Drop 1 PDF for instant conversion, or queue unlimited lecture slides &amp; study notes, drag smoothly into order, and merge into one crisp A4 PDF.
             </p>
           </div>
 
@@ -277,7 +389,7 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
         <div
           onDragOver={(e) => {
             e.preventDefault();
-            if (draggedIndex === null) {
+            if (activeDragId === null) {
               setDragActive(true);
             }
           }}
@@ -285,7 +397,7 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
           onDrop={(e) => {
             e.preventDefault();
             setDragActive(false);
-            if (draggedIndex === null && e.dataTransfer.files?.length) {
+            if (activeDragId === null && e.dataTransfer.files?.length) {
               addPdfFiles(e.dataTransfer.files);
             }
           }}
@@ -342,9 +454,13 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
           </div>
         )}
 
-        {/* Reorderable Queued Lecture List */}
+        {/* Smooth Pointer-Reorderable Queued List (zero native drag/link/long-press hijack) */}
         {queuedItems.length > 0 && (
-          <div className="mt-4 space-y-2.5">
+          <div
+            className="mt-4 space-y-2.5 select-none"
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num font-bold text-[#4B5563] dark:text-[#94A3B8]">
               <div className="flex items-center gap-2">
                 <span>MERGE ORDER</span>
@@ -385,65 +501,81 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
 
             {queuedItems.length >= 2 && (
               <p className="text-xs text-[#4B5563] dark:text-[#94A3B8]">
-                Drag rows (or use ↑ / ↓ on mobile) to set the exact sequence before clicking Convert &amp; Merge.
+                Hold &amp; slide the grip handle smoothly (or tap ↑ / ↓) to reorder before clicking Convert &amp; Merge.
               </p>
             )}
 
             <div
               data-testid="queued-files-list"
-              className="max-h-72 overflow-y-auto pr-1 space-y-1.5"
+              className="max-h-72 overflow-y-auto pr-1 space-y-1.5 relative"
             >
               {queuedItems.map((item, idx) => {
-                const isDragging = draggedIndex === idx;
-                const isDropTarget = dragOverIndex === idx && draggedIndex !== null && draggedIndex !== idx;
+                const isDragging = activeDragId === item.id;
                 return (
                   <div
                     key={item.id}
-                    draggable={!isProcessing && queuedItems.length > 1}
-                    onDragStart={(e) => {
-                      if (isProcessing) return;
-                      setDraggedIndex(idx);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', String(idx));
-                    }}
-                    onDragOver={(e) => {
-                      if (draggedIndex === null) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverIndex !== idx) {
-                        setDragOverIndex(idx);
+                    ref={(el) => {
+                      if (el) {
+                        rowRefs.current.set(item.id, el);
+                      } else {
+                        rowRefs.current.delete(item.id);
                       }
                     }}
-                    onDragLeave={() => {
-                      if (dragOverIndex === idx) {
-                        setDragOverIndex(null);
-                      }
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
+                    onContextMenu={(e) => e.preventDefault()}
+                    style={{
+                      transform: isDragging
+                        ? `translate3d(0, ${dragTranslateY}px, 0) scale(1.01)`
+                        : undefined,
+                      zIndex: isDragging ? 30 : 1,
+                      WebkitUserSelect: 'none',
+                      userSelect: 'none',
+                      WebkitTouchCallout: 'none',
                     }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (draggedIndex !== null && draggedIndex !== idx) {
-                        moveItem(draggedIndex, idx);
-                      }
-                      setDraggedIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    onDragEnd={() => {
-                      setDraggedIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF9F6] dark:bg-[#0B0F19] border transition-colors ${
-                      isDropTarget
-                        ? 'border-[#2563EB] dark:border-[#BEF264] ring-1 ring-[#2563EB] dark:ring-[#BEF264]'
-                        : 'border-[#111827]/20 dark:border-[#334155]'
-                    } ${isDragging ? 'opacity-50' : 'opacity-100'} ${
-                      !isProcessing && queuedItems.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''
+                    className={`relative flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF9F6] dark:bg-[#0B0F19] border select-none ${
+                      isDragging
+                        ? 'border-[#2563EB] dark:border-[#BEF264] shadow-lg bg-white dark:bg-[#131A2A]'
+                        : 'border-[#111827]/20 dark:border-[#334155] transition-transform duration-150'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    {/* Smooth Pointer Drag Handle Zone */}
+                    <div
+                      role={queuedItems.length > 1 ? 'button' : undefined}
+                      aria-label={
+                        queuedItems.length > 1
+                          ? `Drag to reorder ${item.file.name}`
+                          : undefined
+                      }
+                      draggable={false}
+                      onDragStart={(e) => e.preventDefault()}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={(e) => handlePointerDragStart(e, item, idx)}
+                      onPointerMove={handlePointerDragMove}
+                      onPointerUp={handlePointerDragEnd}
+                      onPointerCancel={handlePointerDragEnd}
+                      style={{
+                        touchAction: queuedItems.length > 1 && !isProcessing ? 'none' : 'auto',
+                        WebkitUserSelect: 'none',
+                        userSelect: 'none',
+                        WebkitTouchCallout: 'none',
+                      }}
+                      className={`flex items-center gap-2.5 min-w-0 flex-1 py-0.5 select-none ${
+                        !isProcessing && queuedItems.length > 1
+                          ? isDragging
+                            ? 'cursor-grabbing'
+                            : 'cursor-grab'
+                          : ''
+                      }`}
+                    >
                       {queuedItems.length > 1 && (
                         <GripVertical
                           aria-hidden="true"
-                          className="w-4 h-4 text-[#9CA3AF] dark:text-[#64748B] shrink-0"
+                          className={`w-4 h-4 shrink-0 ${
+                            isDragging
+                              ? 'text-[#2563EB] dark:text-[#BEF264]'
+                              : 'text-[#6B7280] dark:text-[#94A3B8]'
+                          }`}
                         />
                       )}
                       <span className="font-mono-num text-xs font-extrabold text-[#2563EB] dark:text-[#BEF264] w-6 shrink-0">
@@ -733,7 +865,7 @@ export const SlideInverterTool: React.FC<SlideInverterToolProps> = ({
               <button
                 type="button"
                 onClick={(e) => {
-                  triggerEmojiBurst(e, ['📚', '📦', '🚀', '🔥', '😂']);
+                  triggerEmojiBurst(e, ['📚', '📦', '🚀', '🔥', '⚡']);
                   onSendToBuilder({
                     blob: result.blob,
                     pageCount: result.outputPages,

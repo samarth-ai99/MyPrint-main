@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculatePrintClubQuote,
+  classifyPincodeZone,
   isRemotePincode,
   splitPagesIntoVolumes,
 } from './pricing';
@@ -70,12 +71,41 @@ test('150-page Backlog Pack with FIRST10 hits ₹1.72/pg all-in and Xerox compar
   assert.match(quote.xeroxComparisonCopy, /Up to 50% cheaper than local Xerox/);
 });
 
-test('remote PIN prefix protection adds exact tiered courier surcharges and ₹0 extra on 201+ pages', () => {
-  assert.equal(isRemotePincode('171001'), true);
-  assert.equal(isRemotePincode('781001'), true);
-  assert.equal(isRemotePincode('734101'), true);
-  assert.equal(isRemotePincode('682001'), true);
-  assert.equal(isRemotePincode('560001'), false);
+test('Pan-India 3-zone pincode classification covers Zone A metros, Zone B standard (incl. Guwahati 781 & Kochi 682), and Zone C remote slabs', () => {
+  // Zone A — Tier-1 Metros & Major Hubs
+  for (const pin of ['110016', '122001', '201301', '400001', '411001', '560001', '226010', '160017']) {
+    const info = classifyPincodeZone(pin, 150);
+    assert.ok(info);
+    assert.equal(info.zone, 'A', `Expected Zone A for ${pin}`);
+    assert.equal(info.totalDelivery, 39);
+    assert.equal(info.remoteFee, 0);
+    assert.match(info.badgeText, /Tier-1 Metro Zone ✅/);
+  }
+
+  // Zone B — Standard Tier-2 & Tier-3 (including Guwahati 781 and Kochi 682001)
+  for (const pin of ['800001', '221001', '324001', '781001', '682001', '682550', '682560', '248001']) {
+    const info = classifyPincodeZone(pin, 150);
+    assert.ok(info);
+    assert.equal(info.zone, 'B', `Expected Zone B for ${pin}`);
+    assert.equal(info.totalDelivery, 39);
+    assert.equal(info.remoteFee, 0);
+    assert.equal(isRemotePincode(pin), false, `Expected non-remote for ${pin}`);
+    assert.match(info.badgeText, /Tier-2 \/ Tier-3 Standard Zone ✅/);
+  }
+
+  // Zone C — Remote Hill, Island & NE (incl. outer Assam 785, Sikkim 737, Lakshadweep 682551-682559, NE 795001)
+  for (const pin of ['171001', '190001', '246401', '263001', '734101', '737101', '744101', '682551', '682559', '785001', '795001']) {
+    const info = classifyPincodeZone(pin, 150);
+    assert.ok(info);
+    assert.equal(info.zone, 'C', `Expected Zone C for ${pin}`);
+    assert.equal(isRemotePincode(pin), true, `Expected remote for ${pin}`);
+    assert.equal(info.totalDelivery, 70);
+    assert.match(info.badgeText, /Remote \/ Hill \/ NE Zone 📍 — Delivery is ₹70/);
+  }
+
+  // Invalid PINs return null
+  assert.equal(classifyPincodeZone('012345', 150), null);
+  assert.equal(classifyPincodeZone('1100', 150), null);
 
   const cases: Array<[number, number]> = [
     [15, 39 + 54],
@@ -91,7 +121,7 @@ test('remote PIN prefix protection adds exact tiered courier surcharges and ₹0
       totalPages: pages,
       printMode: 'duplex_light',
       bindingType: 'spiral',
-      pincode: '781001',
+      pincode: '795001',
     });
     assert.equal(q.isRemoteZone, true);
     assert.equal(q.deliveryFee, expectedDelivery, `Failed remote delivery for ${pages} pages`);
@@ -143,4 +173,56 @@ test('staple binding enforces 198 content page limit and adds separator sheet pr
     separatorOption: 'none',
   });
   assert.equal(overStaple.stapleExceedsLimit, true);
+});
+
+test('multi-booklet cart combines perks cleanly and hides Xerox comparison when effectivePerPage >= ₹2.50', async () => {
+  const { calculateCartQuote } = await import('./pricing');
+
+  // Small 22-page single booklet -> ~₹4.66/pg -> MUST hide Xerox comparison
+  const smallCart = calculateCartQuote({
+    items: [
+      {
+        id: 'b1',
+        label: 'Short Notes.pdf',
+        totalPages: 22,
+        printMode: 'duplex_light',
+        bindingType: 'spiral',
+      },
+    ],
+    pincode: '110016',
+    isFirstOrderEligible: true,
+  });
+  assert.equal(smallCart.effectivePerPage >= 2.5, true);
+  assert.equal(smallCart.showXeroxComparison, false);
+
+  // Multi-booklet cart: 60p Spiral + 80p Spiral = 140p combined -> kills ₹20 setup fee, unlocks FIRST10, single ₹15 box & ₹39 delivery -> < ₹2.50/pg
+  const multiCart = calculateCartQuote({
+    items: [
+      {
+        id: 'b1',
+        label: 'Physics.pdf',
+        totalPages: 60,
+        printMode: 'duplex_light',
+        bindingType: 'spiral',
+      },
+      {
+        id: 'b2',
+        label: 'Chemistry.pdf',
+        totalPages: 80,
+        printMode: 'duplex_light',
+        bindingType: 'spiral',
+      },
+    ],
+    pincode: '110016',
+    isFirstOrderEligible: true,
+  });
+  assert.equal(multiCart.itemCount, 2);
+  assert.equal(multiCart.totalPages, 140);
+  assert.equal(multiCart.printingCost, 182);
+  assert.equal(multiCart.bindingCost, 42); // ₹21 + ₹21 separate spirals
+  assert.equal(multiCart.setupFee, 0);
+  assert.equal(multiCart.promoCode, 'FIRST10');
+  assert.equal(multiCart.deliveryFee, 39);
+  assert.equal(multiCart.effectivePerPage < 2.5, true);
+  assert.equal(multiCart.showXeroxComparison, true);
 });
