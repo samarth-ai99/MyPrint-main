@@ -7,7 +7,8 @@ import {
   fetchUserProfile,
   hashPhoneNumber,
   isAdminUser,
-  saveVerifiedOrderToFirestore,
+  sanitizePdfFileName,
+  saveVerifiedOrdersToFirestore,
   signInWithGooglePopup,
   signOutUser,
   uploadPrintReadyPdf,
@@ -22,8 +23,22 @@ import {
   type SeparatorOption,
   type StapleCount,
 } from './utils/pricing';
-import { generateGenericOrderSpecPdf, mergeReadyPdfs } from './utils/pdfEngine';
-import type { CartBookletItem, UploadedPdfItem, UserProfileData } from './types/order';
+import { mergeReadyPdfs } from './utils/pdfEngine';
+import { postJson } from './utils/api';
+import {
+  cartItemHasPdf,
+  clearCartSnapshot,
+  hasPrintablePdf,
+  loadCartSnapshot,
+  saveCartSnapshot,
+  type CartSnapshot,
+} from './utils/cartStore';
+import type {
+  CartBookletItem,
+  PrintClubOrder,
+  UploadedPdfItem,
+  UserProfileData,
+} from './types/order';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type ActiveRoute } from './components/Navbar';
 import { XeroxVsMyPrintCard } from './components/XeroxVsMyPrintCard';
@@ -79,6 +94,30 @@ function getOrCreateGuestActorId(): string {
   }
 }
 
+interface PreparedOrderPdf {
+  orderId: string;
+  pdfFileName: string;
+  pdfStoragePath: string;
+}
+
+interface PreparedCheckout {
+  items: CartBookletItem[];
+  orderPdfs: PreparedOrderPdf[];
+  actorUserId: string;
+  actorEmail: string;
+  phoneHash: string;
+  firstOrderId: string;
+}
+
+function createBatchOrderId(): string {
+  const timePart = Date.now().toString(36).toUpperCase();
+  const randomPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 4).toUpperCase()
+      : Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `MP-${timePart}${randomPart}`;
+}
+
 function MyPrintApp() {
   const initialRoute = parseRouteFromLocation();
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute.route);
@@ -114,6 +153,9 @@ function MyPrintApp() {
 
   // Multi-Booklet Cart State
   const [cartItems, setCartItems] = useState<CartBookletItem[]>([]);
+  // False until the saved cart has been read back from this device, so the
+  // empty initial state never overwrites a stored checkout.
+  const [cartHydrated, setCartHydrated] = useState(false);
 
   // Multi-Volume >300p Modal
   const [multiModalOpen, setMultiModalOpen] = useState(false);
@@ -137,6 +179,7 @@ function MyPrintApp() {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [razorpayInit, setRazorpayInit] = useState<RazorpayInitPayload | null>(null);
   const [razorpayModalOpen, setRazorpayModalOpen] = useState(false);
+  const preparedCheckoutRef = useRef<PreparedCheckout | null>(null);
 
   // Keep dark mode class synced on <html>
   useEffect(() => {
@@ -158,6 +201,95 @@ function MyPrintApp() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  // Deep links like /#print-packs must scroll to their section on first load.
+  useEffect(() => {
+    const hash = window.location.hash.replace('#', '');
+    if (!hash) return;
+    const timer = window.setTimeout(() => {
+      document.getElementById(hash)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Restore a checkout in progress (booklets, attached PDFs, address) so a
+  // refresh, a lost tab or a dropped connection never wipes an order.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const saved = await loadCartSnapshot();
+      if (!active) return;
+      if (saved) {
+        setCartItems(saved.cartItems);
+        setDelivery((prev) => ({
+          customerName: prev.customerName || saved.delivery.customerName,
+          phone: prev.phone || saved.delivery.phone,
+          addressLine: prev.addressLine || saved.delivery.addressLine,
+          city: prev.city || saved.delivery.city,
+          state: prev.state || saved.delivery.state,
+          pincode: prev.pincode || saved.delivery.pincode,
+        }));
+        setTotalPages(saved.builder.totalPages);
+        setPrintMode(saved.builder.printMode);
+        setBindingType(saved.builder.bindingType);
+        setStapleCount(saved.builder.stapleCount);
+        setSeparatorOption(saved.builder.separatorOption);
+        setTrimLimitPages(saved.builder.trimLimitPages);
+        setActivePdfLabel(saved.builder.activePdfLabel);
+        setConvertedBlob(saved.builder.convertedBlob);
+        setUploadedItems(saved.builder.uploadedItems);
+        // Restored pages are not a fresh crossing of the >300p boundary.
+        lastAutoPromptPagesRef.current = saved.builder.totalPages;
+      }
+      setCartHydrated(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const cartSnapshot = (): CartSnapshot => ({
+    cartItems,
+    delivery,
+    builder: {
+      totalPages,
+      printMode,
+      bindingType,
+      stapleCount,
+      separatorOption,
+      trimLimitPages,
+      activePdfLabel,
+      convertedBlob,
+      uploadedItems,
+    },
+  });
+
+  // Small metadata is saved on every change; it is only a few KB.
+  useEffect(() => {
+    if (!cartHydrated) return;
+    const timer = window.setTimeout(() => {
+      saveCartSnapshot(cartSnapshot(), { writePdfs: false });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    cartHydrated,
+    cartItems,
+    delivery,
+    totalPages,
+    printMode,
+    bindingType,
+    stapleCount,
+    separatorOption,
+    trimLimitPages,
+    activePdfLabel,
+    uploadedItems,
+  ]);
+
+  // PDF bytes are tens of MB, so they are only re-written when files change.
+  useEffect(() => {
+    if (!cartHydrated) return;
+    saveCartSnapshot(cartSnapshot(), { writeMeta: false });
+  }, [cartHydrated, cartItems, uploadedItems, convertedBlob]);
 
   // Optional Firebase Auth listener + load saved profile defaults into checkout form
   useEffect(() => {
@@ -371,6 +503,8 @@ function MyPrintApp() {
 
     if (items.length === 0) {
       setActivePdfLabel('Study Notes & Lecture Slides');
+      // Nothing is attached any more, so the old page count must not survive.
+      setTotalPages(0);
       return;
     }
 
@@ -393,15 +527,16 @@ function MyPrintApp() {
   };
 
   const handleClearStep3Files = () => {
-    setConvertedBlob(null);
-    setUploadedItems([]);
-    setTrimLimitPages(null);
-    setActivePdfLabel('Study Notes & Lecture Slides');
-    setCheckoutError(null);
+    handleAutoSyncReadyPdfs([]);
   };
 
   const handleAddToCart = (): boolean => {
     if (quote.isBelowMinimum || quote.stapleExceedsLimit) {
+      return false;
+    }
+    // Never sell a print pack with no file attached: the press would have
+    // nothing to print and the customer would pay for a spec sheet.
+    if (!hasPrintablePdf(convertedBlob, uploadedItems)) {
       return false;
     }
 
@@ -492,47 +627,114 @@ function MyPrintApp() {
       return;
     }
 
+    const missingPdfItem = cartItems.find((item) => !cartItemHasPdf(item));
+    if (missingPdfItem) {
+      setCheckoutError(
+        `"${missingPdfItem.label}" has no printable PDF attached. Re-attach its PDF in the builder, or remove it from the Cart.`
+      );
+      return;
+    }
+
     const validationErr = validateDeliveryForm();
     if (validationErr) {
       setCheckoutError(validationErr);
       return;
     }
 
+    const itemsSnapshot: CartBookletItem[] = cartItems.map((item) => ({
+      ...item,
+      uploadedItems: item.uploadedItems.map((upload) => ({ ...upload })),
+    }));
+
     setIsSubmittingPay(true);
 
     try {
-      const activeUid = auth.currentUser?.uid ?? user?.uid ?? null;
+      const activeUser = auth.currentUser;
+      const activeUid = activeUser?.uid ?? null;
       const eligibility = await checkFirstOrderEligibility(activeUid, delivery.phone);
       setIsFirstOrderEligible(eligibility.eligible);
       setFirstOrderReason(eligibility.reason);
 
-      const res = await fetch('/api/razorpay/create-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          items: cartItems.map((item) => ({
-            id: item.id,
-            label: item.label,
-            totalPages: item.totalPages,
-            printMode: item.printMode,
-            bindingType: item.bindingType,
-            stapleCount: item.stapleCount,
-            separatorOption: item.separatorOption,
-          })),
-          pincode: delivery.pincode.trim(),
-          isFirstOrderEligible: eligibility.eligible,
-          applyFirst10: true,
-        }),
+      const batchBaseId = createBatchOrderId();
+      const actorUserId = activeUser ? activeUser.uid : getOrCreateGuestActorId();
+      const actorEmail = activeUser?.email || 'guest@myprint.lol';
+      const phoneHash = await hashPhoneNumber(delivery.phone);
+      const orderPdfs: PreparedOrderPdf[] = [];
+
+      // Upload every booklet before opening Razorpay. If any upload fails,
+      // checkout stops before payment and no Firestore order is written.
+      for (let idx = 0; idx < itemsSnapshot.length; idx++) {
+        const item = itemsSnapshot[idx];
+        const orderId =
+          itemsSnapshot.length === 1 ? batchBaseId : `${batchBaseId}-${idx + 1}`;
+        const fallbackFileName = /\.pdf$/i.test(item.label)
+          ? item.label
+          : `${item.label.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+
+        let pdfBlobToUpload: Blob | null = item.convertedBlob;
+        let desiredFileName = fallbackFileName;
+
+        const activeSources = item.uploadedItems.filter((upload) => upload.included);
+        if (!pdfBlobToUpload && activeSources.length > 0) {
+          const merged = await mergeReadyPdfs(activeSources, item.trimLimitPages ?? undefined);
+          pdfBlobToUpload = merged.blob;
+          desiredFileName = `${orderId}-PrintReady-${merged.totalPages}p.pdf`;
+        } else if (
+          pdfBlobToUpload &&
+          item.trimLimitPages &&
+          item.trimLimitPages < item.totalPages
+        ) {
+          const trimmed = await mergeReadyPdfs([{ blob: pdfBlobToUpload }], item.trimLimitPages);
+          pdfBlobToUpload = trimmed.blob;
+        }
+
+        if (!pdfBlobToUpload) {
+          throw new Error(
+            `"${item.label}" has no printable PDF attached. Checkout was not started and you have not been charged.`
+          );
+        }
+
+        const pdfFileName = sanitizePdfFileName(desiredFileName);
+        const pdfStoragePath = await uploadPrintReadyPdf(
+          pdfBlobToUpload,
+          orderId,
+          pdfFileName
+        );
+        orderPdfs.push({ orderId, pdfFileName, pdfStoragePath });
+      }
+
+      const data = await postJson<RazorpayInitPayload>('/api/razorpay/create-order', {
+        items: itemsSnapshot.map((item) => ({
+          id: item.id,
+          label: item.label,
+          totalPages: item.totalPages,
+          printMode: item.printMode,
+          bindingType: item.bindingType,
+          stapleCount: item.stapleCount,
+          separatorOption: item.separatorOption,
+        })),
+        pincode: delivery.pincode.trim(),
+        isFirstOrderEligible: eligibility.eligible,
+        applyFirst10: true,
       });
 
-      const data = (await res.json()) as RazorpayInitPayload & { error?: string };
-      if (!res.ok || !data.razorpayOrderId) {
+      if (!data.razorpayOrderId) {
         throw new Error(data.error || 'Could not initialize Razorpay checkout.');
       }
+
+      preparedCheckoutRef.current = {
+        items: itemsSnapshot,
+        orderPdfs,
+        actorUserId,
+        actorEmail,
+        phoneHash,
+        firstOrderId: orderPdfs[0].orderId,
+      };
 
       setRazorpayInit(data);
       setRazorpayModalOpen(true);
     } catch (err) {
+      preparedCheckoutRef.current = null;
       setCheckoutError(
         err instanceof Error ? err.message : 'Unable to start checkout. Please try again.'
       );
@@ -550,13 +752,12 @@ function MyPrintApp() {
       throw new Error('Checkout session expired. Please retry.');
     }
 
-    const activeUser = auth.currentUser || user;
-    const actorUserId = activeUser ? activeUser.uid : getOrCreateGuestActorId();
-    const actorEmail = activeUser?.email || 'guest@myprint.lol';
-    const batchBaseId = `MP-${Date.now().toString(36).toUpperCase()}`;
-    const phoneHash = await hashPhoneNumber(delivery.phone);
+    const prepared = preparedCheckoutRef.current;
+    if (!prepared || prepared.orderPdfs.length !== prepared.items.length) {
+      throw new Error('Checkout session expired. Please retry.');
+    }
 
-    const itemsToFulfill = cartItems;
+    const itemsToFulfill = prepared.items;
     const verifiedCartQuote =
       razorpayInit.cartQuote ??
       calculateCartQuote({
@@ -574,38 +775,14 @@ function MyPrintApp() {
         applyFirst10: true,
       });
 
-    let firstOrderId = batchBaseId;
+    const ordersToSave: Array<Omit<PrintClubOrder, 'createdAt' | 'updatedAt'>> = [];
 
     for (let idx = 0; idx < itemsToFulfill.length; idx++) {
-      const item = itemsToFulfill[idx];
       const line = verifiedCartQuote.items[idx];
-      const orderId =
-        itemsToFulfill.length === 1 ? batchBaseId : `${batchBaseId}-${idx + 1}`;
-      if (idx === 0) firstOrderId = orderId;
-
-      // Build print-ready PDF for this exact booklet
-      let pdfBlobToUpload: Blob | null = item.convertedBlob;
-      let pdfFileName = item.label.endsWith('.pdf')
-        ? item.label
-        : `${item.label.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
-
-      const activeSources = item.uploadedItems.filter((i) => i.included);
-      if (!pdfBlobToUpload && activeSources.length > 0) {
-        const merged = await mergeReadyPdfs(activeSources, item.trimLimitPages ?? undefined);
-        pdfBlobToUpload = merged.blob;
-        pdfFileName = `${orderId}-PrintReady-${merged.totalPages}p.pdf`;
-      } else if (pdfBlobToUpload && item.trimLimitPages && item.trimLimitPages < item.totalPages) {
-        const trimmed = await mergeReadyPdfs([{ blob: pdfBlobToUpload }], item.trimLimitPages);
-        pdfBlobToUpload = trimmed.blob;
+      const preparedPdf = prepared.orderPdfs[idx];
+      if (!line || !preparedPdf) {
+        throw new Error('Checkout order details are incomplete. Please retry.');
       }
-
-      if (!pdfBlobToUpload) {
-        const specFile = await generateGenericOrderSpecPdf(orderId, line.totalPages);
-        pdfBlobToUpload = specFile;
-        pdfFileName = specFile.name;
-      }
-
-      const pdfDownloadUrl = await uploadPrintReadyPdf(pdfBlobToUpload, orderId, pdfFileName);
 
       // Attach shared shipment fees (box/setup/delivery) cleanly to first booklet in batch
       const isFirstInBatch = idx === 0;
@@ -628,53 +805,55 @@ function MyPrintApp() {
       const specPrefix =
         itemsToFulfill.length > 1 ? `[Book ${idx + 1}/${itemsToFulfill.length}] ` : '';
 
-      await saveVerifiedOrderToFirestore(
-        {
-          orderId,
-          userId: actorUserId,
-          userEmail: actorEmail,
-          customerName: delivery.customerName.trim().slice(0, 100),
-          phone: delivery.phone.trim(),
-          phoneHash,
-          addressLine: delivery.addressLine.trim().slice(0, 300),
-          city: delivery.city.trim().slice(0, 80),
-          state: delivery.state.trim().slice(0, 80),
-          pincode: delivery.pincode.trim(),
-          status: 'Order Placed',
-          adminStatus: 'Pending',
-          trackingId: '',
-          totalPages: line.totalPages,
-          volumes: line.volumes,
-          volumeBreakdown: line.volumeBreakdown,
-          printMode: line.printMode,
-          gsmLabel: line.gsmLabel.slice(0, 40),
-          bindingType: line.bindingType,
-          bindingSpec: `${specPrefix}${line.bindingSpec}`.slice(0, 100),
-          boxIncluded: true,
-          promoCode: verifiedCartQuote.promoCode,
-          discountAmount: lineDiscount,
-          printingCost: line.printingCost,
-          bindingCost: line.bindingCost,
-          boxFee: lineBoxFee,
-          setupFee: lineSetupFee,
-          deliveryFee: lineDeliveryFee,
-          finalPayable: lineFinalPayable,
-          effectivePerPage: lineEffectivePerPage,
-          paymentId: verified.paymentId.slice(0, 80),
-          razorpayOrderId: verified.razorpayOrderId.slice(0, 80),
-          paymentStatus: verified.paymentStatus,
-          pdfFileName: pdfFileName.slice(0, 160),
-          pdfDownloadUrl: pdfDownloadUrl.slice(0, 600),
-        },
-        { skipUsedPhoneWrite: idx > 0 }
-      );
+      ordersToSave.push({
+        orderId: preparedPdf.orderId,
+        userId: prepared.actorUserId,
+        userEmail: prepared.actorEmail,
+        customerName: delivery.customerName.trim().slice(0, 100),
+        phone: delivery.phone.trim(),
+        phoneHash: prepared.phoneHash,
+        addressLine: delivery.addressLine.trim().slice(0, 300),
+        city: delivery.city.trim().slice(0, 80),
+        state: delivery.state.trim().slice(0, 80),
+        pincode: delivery.pincode.trim(),
+        status: 'Order Placed',
+        adminStatus: 'Pending',
+        trackingId: '',
+        totalPages: line.totalPages,
+        volumes: line.volumes,
+        volumeBreakdown: line.volumeBreakdown,
+        printMode: line.printMode,
+        gsmLabel: line.gsmLabel.slice(0, 40),
+        bindingType: line.bindingType,
+        bindingSpec: `${specPrefix}${line.bindingSpec}`.slice(0, 100),
+        boxIncluded: true,
+        promoCode: verifiedCartQuote.promoCode,
+        discountAmount: lineDiscount,
+        printingCost: line.printingCost,
+        bindingCost: line.bindingCost,
+        boxFee: lineBoxFee,
+        setupFee: lineSetupFee,
+        deliveryFee: lineDeliveryFee,
+        finalPayable: lineFinalPayable,
+        effectivePerPage: lineEffectivePerPage,
+        paymentId: verified.paymentId.slice(0, 80),
+        razorpayOrderId: verified.razorpayOrderId.slice(0, 80),
+        paymentStatus: verified.paymentStatus,
+        pdfFileName: preparedPdf.pdfFileName.slice(0, 160),
+        pdfStoragePath: preparedPdf.pdfStoragePath.slice(0, 300),
+      });
     }
 
+    // One batch keeps a multi-booklet checkout all-or-nothing.
+    await saveVerifiedOrdersToFirestore(ordersToSave);
+
     setCartItems([]);
+    clearCartSnapshot();
+    preparedCheckoutRef.current = null;
     setRazorpayModalOpen(false);
     setRazorpayInit(null);
     setIsSubmittingPay(false);
-    navigate('track', undefined, firstOrderId);
+    navigate('track', undefined, prepared.firstOrderId);
   };
 
   return (
@@ -835,7 +1014,7 @@ function MyPrintApp() {
             isFirstOrderEligible={isFirstOrderEligible}
             firstOrderReason={firstOrderReason}
             activePdfLabel={activePdfLabel}
-            hasAttachedPdf={Boolean(convertedBlob || uploadedItems.length > 0)}
+            hasAttachedPdf={hasPrintablePdf(convertedBlob, uploadedItems)}
             uploadedItems={uploadedItems}
             onUploadStep3Files={handleAutoSyncReadyPdfs}
             onRemoveStep3File={handleRemoveStep3File}
@@ -923,6 +1102,8 @@ function MyPrintApp() {
         open={razorpayModalOpen}
         onClose={() => {
           setRazorpayModalOpen(false);
+          setRazorpayInit(null);
+          preparedCheckoutRef.current = null;
           setIsSubmittingPay(false);
         }}
         initData={razorpayInit}

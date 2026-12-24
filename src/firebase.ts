@@ -1,9 +1,11 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInAnonymously,
   signInWithPopup,
   signOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
 import {
@@ -20,7 +22,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
+import { getStorage, ref, uploadBytes } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 import type {
   AdminOrderStatus,
@@ -36,6 +38,67 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+
+const UPLOAD_APP_NAME = 'myprint-pdf-upload';
+let uploadAuthPromise: Promise<Auth> | null = null;
+
+function getUploadApp() {
+  const existing = getApps().find((candidate) => candidate.name === UPLOAD_APP_NAME);
+  return existing ?? initializeApp(firebaseConfig, UPLOAD_APP_NAME);
+}
+
+function getUploadAuth(): Auth {
+  return getAuth(getUploadApp());
+}
+
+/**
+ * Guests get a separate anonymous Firebase identity only for Storage writes.
+ * The main app's optional Google session and the order's guest_* actor id
+ * remain unchanged.
+ */
+async function getPdfUploadSession(): Promise<{
+  uid: string;
+  uploadStorage: ReturnType<typeof getStorage>;
+}> {
+  if (auth.currentUser) {
+    return { uid: auth.currentUser.uid, uploadStorage: storage };
+  }
+
+  if (!uploadAuthPromise) {
+    uploadAuthPromise = (async () => {
+      const uploadAuth = getUploadAuth();
+      if (!uploadAuth.currentUser) {
+        await signInAnonymously(uploadAuth);
+      }
+      if (!uploadAuth.currentUser) {
+        throw new Error('Could not start a secure PDF upload session.');
+      }
+      return uploadAuth;
+    })().catch((err) => {
+      uploadAuthPromise = null;
+      throw err;
+    });
+  }
+
+  const uploadAuth = await uploadAuthPromise;
+  if (!uploadAuth.currentUser) {
+    throw new Error('Could not start a secure PDF upload session.');
+  }
+  return {
+    uid: uploadAuth.currentUser.uid,
+    uploadStorage: getStorage(uploadAuth.app),
+  };
+}
+
+export function sanitizePdfFileName(fileName: string): string {
+  const withoutExtension = fileName
+    .replace(/\.pdf$/i, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/\.+/g, '.')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 80);
+  return `${withoutExtension || 'print-ready'}.pdf`;
+}
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -217,73 +280,84 @@ export async function uploadPrintReadyPdf(
   orderId: string,
   fileName: string
 ): Promise<string> {
-  const safeName = fileName.replace(/[^a-zA-Z0-9._\-]/g, '_').slice(0, 80);
+  if (!/^MP-[A-Z0-9-]{4,64}$/.test(orderId)) {
+    throw new Error('Invalid order reference for PDF upload.');
+  }
+  if (pdfBlob.size <= 0 || pdfBlob.size > 60 * 1024 * 1024) {
+    throw new Error('Each print-ready PDF must be smaller than 60 MB.');
+  }
 
-  // Primary: Firebase Storage (bounded by 3.5s timeout so unprovisioned buckets never stall checkout)
+  const safeName = sanitizePdfFileName(fileName);
+  let session: Awaited<ReturnType<typeof getPdfUploadSession>>;
   try {
-    const storageRef = ref(storage, `print-orders/${orderId}/${safeName}`);
-    const uploadPromise = (async () => {
-      await uploadBytes(storageRef, pdfBlob, {
-        contentType: 'application/pdf',
-      });
-      return await getDownloadURL(storageRef);
-    })();
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Storage upload timed out')), 3500)
+    session = await getPdfUploadSession();
+  } catch (err) {
+    console.warn('Firebase upload session failed:', err);
+    throw new Error(
+      'Could not upload the print-ready PDF. Checkout was not started and you have not been charged.'
     );
-    const url = await Promise.race([uploadPromise, timeoutPromise]);
-    return url;
-  } catch (storageErr) {
-    console.warn('Firebase Storage upload unavailable, falling back to server storage:', storageErr);
   }
 
-  // Fallback: Backend Express verified PDF endpoint
-  const res = await fetch('/api/pdfs/upload', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/pdf' },
-    body: pdfBlob,
-  });
-  if (!res.ok) {
-    throw new Error('Could not upload print-ready PDF.');
+  const { uid: uploadUid, uploadStorage } = session;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(uploadUid)) {
+    throw new Error('Could not prepare the secure PDF upload path.');
   }
-  const data = (await res.json()) as { url: string };
-  return data.url;
+
+  const storagePath = `print-orders/${uploadUid}/${orderId}/${safeName}`;
+  try {
+    await uploadBytes(ref(uploadStorage, storagePath), pdfBlob, {
+      contentType: 'application/pdf',
+      cacheControl: 'private, max-age=0',
+    });
+  } catch (err) {
+    console.warn('Firebase Storage upload failed:', err);
+    throw new Error(
+      'Could not upload the print-ready PDF. Checkout was not started and you have not been charged.'
+    );
+  }
+
+  return storagePath;
 }
 
-export async function saveVerifiedOrderToFirestore(
-  order: Omit<PrintClubOrder, 'createdAt' | 'updatedAt'>,
+export async function saveVerifiedOrdersToFirestore(
+  orders: Array<Omit<PrintClubOrder, 'createdAt' | 'updatedAt'>>,
   options?: { skipUsedPhoneWrite?: boolean }
 ): Promise<void> {
-  const batch = writeBatch(db);
-  const orderRef = doc(db, 'orders', order.orderId);
-  const trackingRef = doc(db, 'publicTracking', order.orderId);
-  const usedPhoneRef = doc(db, 'usedPhones', order.phoneHash);
+  if (orders.length === 0) return;
 
+  const batch = writeBatch(db);
   const nowTs = serverTimestamp();
 
-  batch.set(orderRef, {
-    ...order,
-    createdAt: nowTs,
-    updatedAt: nowTs,
-  });
+  for (const order of orders) {
+    const orderRef = doc(db, 'orders', order.orderId);
+    const trackingRef = doc(db, 'publicTracking', order.orderId);
 
-  batch.set(trackingRef, {
-    orderId: order.orderId,
-    userId: order.userId,
-    status: order.status,
-    adminStatus: order.adminStatus,
-    trackingId: order.trackingId,
-    totalPages: order.totalPages,
-    volumes: order.volumes,
-    gsmLabel: order.gsmLabel,
-    bindingSpec: order.bindingSpec,
-    city: order.city,
-    createdAt: nowTs,
-    updatedAt: nowTs,
-  });
+    batch.set(orderRef, {
+      ...order,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    });
+
+    batch.set(trackingRef, {
+      orderId: order.orderId,
+      userId: order.userId,
+      status: order.status,
+      adminStatus: order.adminStatus,
+      trackingId: order.trackingId,
+      totalPages: order.totalPages,
+      volumes: order.volumes,
+      gsmLabel: order.gsmLabel,
+      bindingSpec: order.bindingSpec,
+      city: order.city,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    });
+  }
 
   // Record hashed phone for FIRST10 deduplication if not already present
   if (!options?.skipUsedPhoneWrite) {
+    const firstOrder = orders[0];
+    const usedPhoneRef = doc(db, 'usedPhones', firstOrder.phoneHash);
     let phoneAlreadyExists = false;
     try {
       const existingPhone = await getDoc(usedPhoneRef);
@@ -294,9 +368,9 @@ export async function saveVerifiedOrderToFirestore(
 
     if (!phoneAlreadyExists) {
       batch.set(usedPhoneRef, {
-        phoneHash: order.phoneHash,
-        firstOrderId: order.orderId,
-        usedByUid: order.userId,
+        phoneHash: firstOrder.phoneHash,
+        firstOrderId: firstOrder.orderId,
+        usedByUid: firstOrder.userId,
         createdAt: nowTs,
       });
     }
@@ -305,8 +379,15 @@ export async function saveVerifiedOrderToFirestore(
   try {
     await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `orders/${order.orderId}`);
+    handleFirestoreError(error, OperationType.CREATE, `orders/${orders[0].orderId}`);
   }
+}
+
+export async function saveVerifiedOrderToFirestore(
+  order: Omit<PrintClubOrder, 'createdAt' | 'updatedAt'>,
+  options?: { skipUsedPhoneWrite?: boolean }
+): Promise<void> {
+  return saveVerifiedOrdersToFirestore([order], options);
 }
 
 export async function fetchPublicTrackingById(

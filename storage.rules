@@ -1,0 +1,40 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isPdfWrite() {
+      return request.resource.size > 0
+        && request.resource.size <= 60 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'samarth.special90@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    match /print-orders/{uid}/{orderId}/{fileName} {
+      // Only the uploader or the signed-in admin can read through the SDK.
+      allow get: if request.auth != null
+        && (request.auth.uid == uid || isAdmin());
+
+      // No bucket listing.
+      allow list: if false;
+
+      // Only the authenticated uploader can write, and only PDFs under 60 MB.
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && isPdfWrite()
+        && orderId.matches('^MP-[A-Z0-9-]{4,64}$')
+        && fileName.size() <= 100
+        && fileName.matches('^[A-Za-z0-9._-]+\\.pdf$');
+
+      allow delete: if false;
+    }
+
+    // Everything else is denied by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

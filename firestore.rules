@@ -59,17 +59,19 @@ service cloud.firestore {
     }
 
     function hasExactOrderKeys(data) {
-      let allowed = [
+      let required = [
         'orderId', 'userId', 'userEmail', 'customerName', 'phone', 'phoneHash',
         'addressLine', 'city', 'state', 'pincode', 'status', 'adminStatus',
         'trackingId', 'totalPages', 'volumes', 'volumeBreakdown', 'printMode',
         'gsmLabel', 'bindingType', 'bindingSpec', 'boxIncluded', 'promoCode',
         'discountAmount', 'printingCost', 'bindingCost', 'boxFee', 'setupFee',
         'deliveryFee', 'finalPayable', 'effectivePerPage', 'paymentId',
-        'razorpayOrderId', 'paymentStatus', 'pdfFileName', 'pdfDownloadUrl',
-        'createdAt', 'updatedAt'
+        'razorpayOrderId', 'paymentStatus', 'pdfFileName', 'createdAt', 'updatedAt'
       ];
-      return data.keys().hasAll(allowed) && data.keys().hasOnly(allowed);
+      let allowed = required.concat(['pdfDownloadUrl', 'pdfStoragePath']);
+      return data.keys().hasAll(required)
+        && data.keys().hasOnly(allowed)
+        && (data.keys().hasAll(['pdfDownloadUrl']) || data.keys().hasAll(['pdfStoragePath']));
     }
 
     function isValidOrderCustomer(data) {
@@ -114,12 +116,24 @@ service cloud.firestore {
         && data.effectivePerPage is number && data.effectivePerPage >= 0 && data.effectivePerPage <= 1000;
     }
 
+    function isValidOptionalPdfFields(data) {
+      return (!data.keys().hasAll(['pdfDownloadUrl']) || (
+          data.pdfDownloadUrl is string && data.pdfDownloadUrl.size() <= 1000
+        ))
+        && (!data.keys().hasAll(['pdfStoragePath']) || (
+          data.pdfStoragePath is string
+          && data.pdfStoragePath.size() >= 10
+          && data.pdfStoragePath.size() <= 300
+          && data.pdfStoragePath.matches('^print-orders/([a-zA-Z0-9_-]+/)?MP-[A-Z0-9-]{4,64}/[a-zA-Z0-9._-]+\\.pdf$')
+        ));
+    }
+
     function isValidOrderFilesAndMeta(data) {
       return data.paymentId is string && data.paymentId.size() >= 3 && data.paymentId.size() <= 100
         && data.razorpayOrderId is string && data.razorpayOrderId.size() >= 3 && data.razorpayOrderId.size() <= 100
         && data.paymentStatus is string && data.paymentStatus in ['paid', 'sandbox_paid']
         && data.pdfFileName is string && data.pdfFileName.size() >= 1 && data.pdfFileName.size() <= 160
-        && data.pdfDownloadUrl is string && data.pdfDownloadUrl.size() <= 1000
+        && isValidOptionalPdfFields(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
