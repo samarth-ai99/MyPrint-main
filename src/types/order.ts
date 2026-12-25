@@ -59,7 +59,10 @@ export interface PrintClubOrder {
   razorpayOrderId: string;
   paymentStatus: 'paid' | 'sandbox_paid';
   pdfFileName: string;
-  pdfDownloadUrl: string;
+  /** Legacy permanent Firebase download URL; migrated orders only. */
+  pdfDownloadUrl?: string;
+  /** Private Storage object path used by the authorized download endpoint. */
+  pdfStoragePath?: string;
   createdAt?: { seconds: number; nanoseconds?: number } | Date | string;
   updatedAt?: { seconds: number; nanoseconds?: number } | Date | string;
 }

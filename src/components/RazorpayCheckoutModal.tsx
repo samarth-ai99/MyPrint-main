@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { CartQuoteResult, PrintClubQuote } from '../utils/pricing';
+import { postJson } from '../utils/api';
 import type { DeliveryFormState } from './PrintPacksAndBuilder';
 
 export interface RazorpayInitPayload {
@@ -128,26 +129,20 @@ export const RazorpayCheckoutModal: React.FC<RazorpayCheckoutModalProps> = ({
             }) => {
               try {
                 setStageMessage('Verifying Razorpay signature...');
-                const verifyRes = await fetch('/api/razorpay/verify-payment', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    mode: 'live',
-                    razorpay_order_id: resp.razorpay_order_id,
-                    razorpay_payment_id: resp.razorpay_payment_id,
-                    razorpay_signature: resp.razorpay_signature,
-                  }),
-                });
-                const verifyData = (await verifyRes.json()) as {
+                const verifyData = await postJson<{
                   verified?: boolean;
                   paymentId?: string;
                   paymentStatus?: 'paid' | 'sandbox_paid';
-                  error?: string;
-                };
-                if (!verifyRes.ok || !verifyData.verified || !verifyData.paymentId) {
+                }>('/api/razorpay/verify-payment', {
+                  mode: 'live',
+                  razorpay_order_id: resp.razorpay_order_id,
+                  razorpay_payment_id: resp.razorpay_payment_id,
+                  razorpay_signature: resp.razorpay_signature,
+                });
+                if (!verifyData.verified || !verifyData.paymentId) {
                   throw new Error(verifyData.error || 'Payment verification failed.');
                 }
-                setStageMessage('Uploading print-ready PDF & locking press slot...');
+                setStageMessage('Recording your verified print order...');
                 await onPaymentVerified({
                   paymentId: verifyData.paymentId,
                   razorpayOrderId: resp.razorpay_order_id,
@@ -166,31 +161,24 @@ export const RazorpayCheckoutModal: React.FC<RazorpayCheckoutModalProps> = ({
 
       setStageMessage('Verifying Razorpay signature...');
       const fakePaymentId = `pay_sbx_${Date.now().toString(36)}`;
-      const verifyRes = await fetch('/api/razorpay/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'sandbox',
-          razorpay_order_id: initData.razorpayOrderId,
-          razorpay_payment_id: fakePaymentId,
-          razorpay_signature: initData.sandboxPaymentToken || '',
-          amountPaise: initData.amountPaise,
-        }),
-      });
-
-      const verifyData = (await verifyRes.json()) as {
+      const verifyData = await postJson<{
         verified?: boolean;
         paymentId?: string;
         razorpayOrderId?: string;
         paymentStatus?: 'paid' | 'sandbox_paid';
-        error?: string;
-      };
+      }>('/api/razorpay/verify-payment', {
+        mode: 'sandbox',
+        razorpay_order_id: initData.razorpayOrderId,
+        razorpay_payment_id: fakePaymentId,
+        razorpay_signature: initData.sandboxPaymentToken || '',
+        amountPaise: initData.amountPaise,
+      });
 
-      if (!verifyRes.ok || !verifyData.verified || !verifyData.paymentId) {
+      if (!verifyData.verified || !verifyData.paymentId) {
         throw new Error(verifyData.error || 'Payment verification failed.');
       }
 
-      setStageMessage('Uploading print-ready PDF & locking press slot...');
+      setStageMessage('Recording your verified print order...');
       await onPaymentVerified({
         paymentId: verifyData.paymentId,
         razorpayOrderId: initData.razorpayOrderId,

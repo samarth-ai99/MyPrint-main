@@ -16,6 +16,7 @@ import {
   type CartQuoteResult,
 } from '../utils/pricing';
 import type { CartBookletItem } from '../types/order';
+import { cartItemHasPdf } from '../utils/cartStore';
 import type { DeliveryFormState } from './PrintPacksAndBuilder';
 import { triggerEmojiBurst } from '../utils/emojiBurst';
 
@@ -52,8 +53,11 @@ export const CartView: React.FC<CartViewProps> = ({
 }) => {
   const [showRemoteTooltip, setShowRemoteTooltip] = useState(false);
 
+  const missingPdfItems = cartItems.filter((item) => !cartItemHasPdf(item));
+
   const canPay =
     cartItems.length > 0 &&
+    missingPdfItems.length === 0 &&
     !cartQuote.isBelowMinimum &&
     !cartQuote.hasStapleLimitViolation &&
     !isSubmittingPay;
@@ -180,11 +184,11 @@ export const CartView: React.FC<CartViewProps> = ({
                         <div className="text-[11px] text-[#6B7280] dark:text-[#94A3B8] flex items-center gap-1.5">
                           <FileCheck2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#BEF264] shrink-0" />
                           <span>
-                            {item.convertedBlob
-                              ? 'Converted 3-up print-ready PDF attached'
-                              : fileCount > 0
-                                ? `${fileCount} uploaded PDF${fileCount === 1 ? '' : 's'} attached`
-                                : 'Print pack spec reserved'}
+                            {!cartItemHasPdf(item)
+                              ? 'No printable PDF attached — remove and re-add this booklet'
+                              : item.convertedBlob
+                                ? 'Converted 3-up print-ready PDF attached'
+                                : `${fileCount} uploaded PDF${fileCount === 1 ? '' : 's'} attached`}
                           </span>
                         </div>
                       </div>
@@ -253,14 +257,14 @@ export const CartView: React.FC<CartViewProps> = ({
 
               {/* Itemized Combined Totals */}
               <div className="space-y-2.5 text-sm font-mono-num">
-                <div className="flex justify-between text-[#374151] dark:text-[#CBD5E1]">
+                <div className="flex justify-between gap-x-3 text-[#374151] dark:text-[#CBD5E1]">
                   <span>Duplex Printing ({cartQuote.totalPages}p total)</span>
                   <span className="font-bold text-[#111827] dark:text-[#F8FAFC]">
                     ₹{cartQuote.printingCost.toFixed(2)}
                   </span>
                 </div>
 
-                <div className="flex justify-between text-[#374151] dark:text-[#CBD5E1]">
+                <div className="flex justify-between gap-x-3 text-[#374151] dark:text-[#CBD5E1]">
                   <span>
                     Binding ({cartQuote.totalVolumes} vol{cartQuote.totalVolumes === 1 ? '' : 's'})
                   </span>
@@ -270,7 +274,7 @@ export const CartView: React.FC<CartViewProps> = ({
                 </div>
 
                 {cartQuote.promoCode !== 'NONE' && cartQuote.discountAmount > 0 && (
-                  <div className="flex justify-between text-emerald-700 dark:text-[#BEF264] font-bold">
+                  <div className="flex justify-between gap-x-3 text-emerald-700 dark:text-[#BEF264] font-bold">
                     <span>
                       Promo {cartQuote.promoCode} ({Math.round(cartQuote.discountRate * 100)}% OFF)
                     </span>
@@ -287,14 +291,14 @@ export const CartView: React.FC<CartViewProps> = ({
                     </div>
                   )}
 
-                <div className="flex justify-between text-[#374151] dark:text-[#CBD5E1]">
+                <div className="flex justify-between gap-x-3 text-[#374151] dark:text-[#CBD5E1]">
                   <span>Crush-Proof Corrugated Box (1×)</span>
                   <span className="font-bold text-[#111827] dark:text-[#F8FAFC]">
                     ₹{cartQuote.boxFee.toFixed(2)}
                   </span>
                 </div>
 
-                <div className="flex justify-between text-[#374151] dark:text-[#CBD5E1]">
+                <div className="flex justify-between gap-x-3 text-[#374151] dark:text-[#CBD5E1]">
                   <span>Small-Order Setup Fee</span>
                   {cartQuote.setupFee === 0 ? (
                     <span className="font-bold text-emerald-700 dark:text-[#BEF264]">
@@ -307,7 +311,7 @@ export const CartView: React.FC<CartViewProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between text-[#374151] dark:text-[#CBD5E1] relative">
+                <div className="flex items-center justify-between gap-x-3 text-[#374151] dark:text-[#CBD5E1] relative">
                   <span className="inline-flex items-center gap-1.5">
                     <Truck className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#BEF264]" />
                     <span>
@@ -542,6 +546,17 @@ export const CartView: React.FC<CartViewProps> = ({
                   className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-600 text-red-700 dark:text-red-300 text-sm font-semibold"
                 >
                   {checkoutError}
+                </div>
+              )}
+
+              {missingPdfItems.length > 0 && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-600 text-amber-900 dark:text-amber-200 text-sm font-semibold"
+                >
+                  {missingPdfItems.length === 1
+                    ? `“${missingPdfItems[0].label}” has no printable PDF attached. Re-add its PDF from the builder, or remove it, before paying.`
+                    : `${missingPdfItems.length} booklets have no printable PDF attached. Re-add their PDFs from the builder, or remove them, before paying.`}
                 </div>
               )}
 

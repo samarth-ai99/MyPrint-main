@@ -11,6 +11,7 @@ import {
 import type { User } from 'firebase/auth';
 import { collection, onSnapshot } from 'firebase/firestore';
 import {
+  auth,
   db,
   handleFirestoreError,
   OperationType,
@@ -46,6 +47,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   >({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -121,6 +123,72 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       setAdminError(`Could not save status update for order #${orderId}. Please try again.`);
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleDownloadPdf = async (order: PrintClubOrder) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      setAdminError('Sign in as the authorized admin to download print-ready PDFs.');
+      return;
+    }
+
+    setDownloadingId(order.orderId);
+    setAdminError(null);
+    try {
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch('/api/orders/pdf-download', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ orderId: order.orderId }),
+        cache: 'no-store',
+      });
+
+      const raw = await res.text();
+      let data: { url?: unknown; fileName?: unknown; error?: unknown } | null = null;
+      try {
+        data = raw ? JSON.parse(raw) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.error === 'string'
+            ? data.error
+            : 'Could not prepare the PDF download. Please try again.'
+        );
+      }
+      if (
+        !data ||
+        typeof data.url !== 'string' ||
+        !data.url.startsWith('https://')
+      ) {
+        throw new Error('Could not prepare the PDF download. Please try again.');
+      }
+
+      const link = document.createElement('a');
+      link.href = data.url;
+      link.rel = 'noopener noreferrer';
+      link.download =
+        typeof data.fileName === 'string'
+          ? data.fileName
+          : order.pdfFileName || `${order.orderId}.pdf`;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (err) {
+      setAdminError(
+        err instanceof Error
+          ? err.message
+          : 'Could not prepare the PDF download. Please try again.'
+      );
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -298,10 +366,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     adminStatus: order.adminStatus,
                     trackingId: order.trackingId || '',
                   };
-                  const isSafePdfUrl =
-                    order.pdfDownloadUrl &&
-                    (order.pdfDownloadUrl.startsWith('https://') ||
-                      order.pdfDownloadUrl.startsWith('/api/pdfs/'));
+                  const hasPdfReference = Boolean(
+                    order.pdfStoragePath ||
+                      (order.pdfDownloadUrl && order.pdfDownloadUrl.startsWith('https://'))
+                  );
 
                   return (
                     <tr
@@ -425,17 +493,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       </td>
 
                       <td className="py-4 px-4 text-right">
-                        {isSafePdfUrl ? (
-                          <a
-                            href={order.pdfDownloadUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={order.pdfFileName || `${order.orderId}.pdf`}
-                            className="tactile-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#BEF264] text-[#111827] text-xs font-bold whitespace-nowrap"
+                        {hasPdfReference ? (
+                          <button
+                            type="button"
+                            disabled={downloadingId === order.orderId}
+                            onClick={() => void handleDownloadPdf(order)}
+                            className="tactile-btn inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#BEF264] text-[#111827] text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            Download Print-Ready PDF
-                          </a>
+                            {downloadingId === order.orderId
+                              ? 'Preparing PDF...'
+                              : 'Download Print-Ready PDF'}
+                          </button>
                         ) : (
                           <span className="text-xs font-mono-num text-[#6B7280] dark:text-[#94A3B8]">
                             No PDF attached

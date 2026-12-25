@@ -235,7 +235,7 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
     },
   ];
 
-  const canAddToCart = !quote.isBelowMinimum && !quote.stapleExceedsLimit;
+  const canAddToCart = hasAttachedPdf && !quote.isBelowMinimum && !quote.stapleExceedsLimit;
 
   const dynamicAllInRate =
     !quote.isBelowMinimum && quote.totalPages > 0
@@ -980,6 +980,12 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
 
             {/* Primary CTA: Add Booklet to Cart (Multi-Booklet Cart Workflow) */}
             <div className="space-y-2.5">
+              {!hasAttachedPdf && (
+                <p className="text-xs font-semibold text-center text-amber-700 dark:text-amber-300">
+                  The amount above is only an estimate — attach your PDF above so we know what
+                  to print.
+                </p>
+              )}
               <button
                 type="button"
                 data-testid="add-to-cart-btn"
@@ -996,9 +1002,11 @@ export const PrintPacksAndBuilder: React.FC<PrintPacksAndBuilderProps> = ({
                 className="w-full tactile-btn py-3.5 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-display font-extrabold text-base inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <ShoppingCart className="w-5 h-5 shrink-0" />
-                {quote.isBelowMinimum
-                  ? 'Add Min. 5 Pages to Cart'
-                  : 'Add Booklet to Cart'}
+                {!hasAttachedPdf
+                  ? 'Attach a PDF to Add to Cart'
+                  : quote.isBelowMinimum
+                    ? 'Add Min. 5 Pages to Cart'
+                    : 'Add Booklet to Cart'}
               </button>
 
               {cartCount > 0 && (
